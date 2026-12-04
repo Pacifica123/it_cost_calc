@@ -5,13 +5,19 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping, Sequence
 
+from application.services.spatial_selection_service import (
+    Allocation, SelectionInventory, reconcile_allocations, selected_inventory,
+)
 from domain.finance.financing import count_devices
 from domain.planning.rooms import PremisesEstimate, Room, RoomPrices, estimate_premises, rooms_from_counts
+from domain.planning.spatial import SpatialPlan
+from shared.constants import ANALYSIS_SCOPE_SOFTWARE, ANALYSIS_SCOPE_TECHNICAL
 from ui_qt.presenters.app_presenter import QtAppPresenter
 from ui_qt.presenters.planning_presenter import money
 from ui_qt.presenters.session_extras import load_extra, save_extra
 
 SESSION_KEY = "rooms_settings"
+SPATIAL_SESSION_KEY = "spatial_plan"
 
 ROOM_COLUMNS: tuple[tuple[str, str], ...] = (
     ("name", "Помещение"),
@@ -100,6 +106,58 @@ class RoomsPresenter:
 
     def save_settings(self, settings: RoomsSettings) -> None:
         save_extra(self.app_presenter, SESSION_KEY, settings.to_mapping())
+
+    def saved_spatial_plan(self, session_id: str | None = None) -> SpatialPlan | None:
+        """Absent is distinct from an explicitly saved empty plan. Never hide bad data."""
+        state = self.app_presenter.session_store.session_state(session_id)
+        if SPATIAL_SESSION_KEY not in state:
+            return None
+        return SpatialPlan.from_mapping(state[SPATIAL_SESSION_KEY])
+
+    def save_spatial_plan(
+        self, plan: SpatialPlan, *, session_id: str | None = None,
+        checkpoint: bool = False,
+    ) -> None:
+        """One validated plan = one history operation; no recalculation of GA/AHP/Hybrid."""
+        if not isinstance(plan, SpatialPlan):
+            raise ValueError("Требуется пространственная модель")
+        payload = plan.to_mapping()
+
+        def persist(state: dict[str, Any]) -> None:
+            state[SPATIAL_SESSION_KEY] = payload
+
+        self.app_presenter.session_store.mutate_active_state(
+            persist, session_id=session_id, history_label="Пространственный план",
+            checkpoint_label="Перед заменой пространственного плана" if checkpoint else None,
+        )
+
+    def spatial_inventory(self) -> SelectionInventory:
+        """Only current Hybrid winners, not all alternatives from the source tables."""
+        return selected_inventory({
+            scope: self.app_presenter.selected_hybrid_candidate(scope)
+            for scope in (ANALYSIS_SCOPE_TECHNICAL, ANALYSIS_SCOPE_SOFTWARE)
+        })
+
+    def spatial_allocations(self, plan: SpatialPlan) -> tuple[Allocation, ...]:
+        return reconcile_allocations(plan, self.spatial_inventory())
+
+    def spatial_draft(self) -> SpatialPlan:
+        """Explicit draft from the existing estimate; never writes to the session."""
+        existing = self.saved_spatial_plan()
+        if existing is not None:
+            return existing
+        settings = self.saved_settings()
+        if settings.custom:
+            rooms = settings.rooms
+        else:
+            from ui_qt.presenters.planning_presenter import PlanningPresenter
+            rooms = self.default_rooms(PlanningPresenter(self.app_presenter).selected_components())
+        return SpatialPlan.from_aggregate(rooms)
+
+    def build_spatial_preview(self, plan: SpatialPlan, settings: RoomsSettings) -> PremisesEstimate:
+        """Temporary aggregate projection, explicitly not a geometry/cable-based estimate."""
+        return self.build(RoomsSettings(plan.aggregate_rooms(), settings.ups_minutes,
+                                        settings.ups_for_workstations, settings.tariff_per_kwh, True))
 
     @staticmethod
     def default_rooms(components: Sequence[Mapping[str, Any]]) -> list[Room]:
