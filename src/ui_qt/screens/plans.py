@@ -489,7 +489,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         spatial_row = QHBoxLayout()
         spatial_button = QPushButton("План помещений 2D…", page)
         spatial_button.setProperty("role", "primary")
-        spatial_button.setToolTip("Этажи, помещения, оборудование, проёмы и соединения. Геометрия хранится в сессии отдельно от приблизительной сметы.")
+        spatial_button.setToolTip("Этажи, помещения, оборудование, проёмы, соединения и инженерный анализ. Подробная смета находится в редакторе.")
         spatial_button.clicked.connect(self.open_spatial_plan)
         spatial_row.addWidget(spatial_button)
         self.spatial_note = QLabel("", page)
@@ -545,13 +545,13 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
     def _refresh_spatial_note(self) -> None:
         try:
             plan = self.rooms_presenter.saved_spatial_plan()
-            text = (f"План: {len(plan.floors)} эт., {len(plan.rooms)} пом. Смета ниже — по количествам."
+            text = (f"План: {len(plan.floors)} эт., {len(plan.rooms)} пом. Подробная смета — в редакторе; ниже — по количествам."
                     if plan is not None else "План не создан. Ниже — количественная смета.")
         except (ValueError, RuntimeError) as exc:
             text = "Не удалось прочитать сохранённый план"
             self.spatial_note.setToolTip(str(exc))
         else:
-            self.spatial_note.setToolTip("Геометрическая смета будет подключена на следующем этапе.")
+            self.spatial_note.setToolTip("В редакторе: инженерная смета, кабельный журнал, топология, климат, ИБП и проверки. В общие финансы пока не включено.")
         self.spatial_note.setText(text)
 
     def open_spatial_plan(self) -> None:

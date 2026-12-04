@@ -11,6 +11,7 @@ from application.services.spatial_selection_service import (
 from domain.finance.financing import count_devices
 from domain.planning.rooms import PremisesEstimate, Room, RoomPrices, estimate_premises, rooms_from_counts
 from domain.planning.spatial import SpatialPlan
+from domain.planning.spatial_engineering import analyze
 from shared.constants import ANALYSIS_SCOPE_SOFTWARE, ANALYSIS_SCOPE_TECHNICAL
 from ui_qt.presenters.app_presenter import QtAppPresenter
 from ui_qt.presenters.planning_presenter import money
@@ -159,6 +160,11 @@ class RoomsPresenter:
             from ui_qt.presenters.planning_presenter import PlanningPresenter
             rooms = self.default_rooms(PlanningPresenter(self.app_presenter).selected_components())
         return SpatialPlan.from_aggregate(rooms)
+
+    def spatial_engineering(self, plan: SpatialPlan):
+        settings = self.saved_settings()
+        return analyze(plan, RoomPrices(tariff_per_kwh=settings.tariff_per_kwh),
+                       ups_minutes=settings.ups_minutes, ups_for_workstations=settings.ups_for_workstations)
 
     def build_spatial_preview(self, plan: SpatialPlan, settings: RoomsSettings) -> PremisesEstimate:
         """Temporary aggregate projection, explicitly not a geometry/cable-based estimate."""

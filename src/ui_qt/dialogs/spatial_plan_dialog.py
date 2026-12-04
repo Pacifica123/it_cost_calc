@@ -10,13 +10,15 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QPlainTextEdit,
-    QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QStyle,
 )
 
 from domain.planning.spatial import (
     Cable, GRID_STEP_M, OBJECT_SPECS, Opening, SpatialObject, SpatialPlan, new_id,
 )
 from ui_qt.design.tokens import THEMES, normalize_theme_name
+from ui_qt.design.spatial_icons import icon, pictogram
+from domain.planning.spatial_engineering import suggest_connections, coordinates, length_m
 from ui_qt.presenters.spatial_editor import (
     SpatialEditor, initial_object, opening_points, position_object, room_of, suggest_detail,
 )
@@ -24,7 +26,35 @@ from ui_qt.presenters.spatial_editor import (
 METRE = 80.0
 WALLS = (("Верхняя", "top"), ("Правая", "right"), ("Нижняя", "bottom"), ("Левая", "left"))
 OPENINGS = (("Дверь", "door"), ("Окно", "window"))
-CABLES = (("LAN", "lan"), ("Питание", "power"))
+CABLES = (("Сеть LAN (Ethernet)", "lan"), ("Питание", "power"))
+WALL_NAMES = {key: title for title, key in WALLS}
+ACTION_HINTS = {
+    "floor_add": "Создать этаж с собственной высотной отметкой",
+    "floor_edit": "Название, номер и высота выбранного этажа",
+    "floor_delete": "Удалить пустой этаж",
+    "room_add": "Добавить прямоугольное помещение на выбранный этаж",
+    "object_add": "Добавить оборудование или мебель в выбранное помещение",
+    "opening_add": "Добавить дверь или окно на стену выбранного помещения",
+    "cable_add": "Соединить два существующих объекта вручную, в том числе на разных этажах",
+    "edit": "Изменить свойства выбранного элемента (также двойной щелчок)",
+    "duplicate": "Скопировать объект без кабелей и привязок к закупкам",
+    "rotate": "Повернуть выбранный объект на 90 градусов",
+    "binding": "Связать выбранный объект с оборудованием или ПО из результата Hybrid",
+    "detail": "Перейти от количеств к размещению объектов",
+    "delete": "Удалить выбранный элемент и его связанные кабели после подтверждения",
+    "allocations": "Сравнить размещённое оборудование с выбранной конфигурацией",
+    "auto_wire": "Предложить недостающие LAN и/или силовые связи, не меняя существующие",
+    "engineering": "Рассчитать смету, кабельный журнал, топологию, ИБП, климат, свет и проверки",
+    "fit": "Показать весь выбранный этаж",
+    "save_draft": "Сохранить текущий черновик как план сессии",
+    "empty": "Создать пустой план отдельно от количественной сметы",
+}
+STANDARD_ICONS = {"floor_add":"SP_FileDialogNewFolder", "floor_edit":"SP_FileDialogDetailedView",
+    "floor_delete":"SP_TrashIcon", "room_add":"SP_FileDialogNewFolder", "object_add":"SP_FileIcon",
+    "edit":"SP_FileDialogDetailedView", "duplicate":"SP_FileDialogListView", "delete":"SP_TrashIcon",
+    "fit":"SP_TitleBarMaxButton", "save_draft":"SP_DialogSaveButton", "close":"SP_DialogCloseButton",
+    "engineering":"SP_FileDialogDetailedView", "undo":"SP_ArrowBack", "redo":"SP_ArrowForward"}
+
 STATUS = {"matched": "Согласовано", "unplaced": "Не всё размещено", "overallocated": "Избыток",
           "incompatible": "Несовместимо", "missing": "Нет в выборе", "ambiguous": "Неоднозначно",
           "unavailable": "Выбор недоступен"}
@@ -52,6 +82,8 @@ def choice(options, value):
     combo = QComboBox()
     for title, data in options:
         combo.addItem(title, data)
+        if isinstance(data, str) and (data in OBJECT_SPECS or data in ("door", "window", "lan", "power")):
+            combo.setItemIcon(combo.count()-1, icon(data, colors().text))
     i = combo.findData(value)
     if i >= 0:
         combo.setCurrentIndex(i)
@@ -71,6 +103,9 @@ class FloorView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setMinimumSize(360, 300)
         self.grid = True
+        self.show_lan = True
+        self.show_power = True
+        self.show_labels = True
         self.rects = {}
         self._drag = None
         self._ghost = None
@@ -115,6 +150,7 @@ class FloorView(QGraphicsView):
         rooms = [r for r in plan.rooms if r.floor_id == floor_id]
         locations = plan.object_locations()
         floor_names = {f.id: f.name for f in plan.floors}
+        positions = coordinates(plan)
         for room in rooms:
             key = ("room", room.id)
             rect = rect_m(room.x_m, room.y_m, room.width_m, room.length_m)
@@ -123,7 +159,7 @@ class FloorView(QGraphicsView):
             fill.setAlpha(145)  # Keep the coordinate grid visible through the room fill.
             item = scene.addRect(rect, pen(c.accent if key == selected_key else c.text_muted,
                                            3 if key == selected_key else 1.5), QBrush(fill))
-            self._mark(item, key, 0).setToolTip(f"{room.name}\n{room.width_m:g} × {room.length_m:g} м")
+            self._mark(item, key, 0).setToolTip(f"{room.name}\n{room.width_m:g} × {room.length_m:g} × {room.height_m:g} м")
             label = f"{room.name} · {room.width_m:g}×{room.length_m:g} м"
             if room.declared is not None:
                 label += " · количества"
@@ -138,8 +174,10 @@ class FloorView(QGraphicsView):
                     color, width = (c.text_muted, 5) if opening.kind == "door" else (c.accent, 5)
                 line = scene.addLine(x1 * METRE, y1 * METRE, x2 * METRE, y2 * METRE, pen(color, width, style))
                 self._mark(line, key_o, 5).setToolTip(f"{dict((v,k) for k,v in OPENINGS)[opening.kind]} · {opening.width_m:g} м")
-        # Schematic lines, not routed cable length. Cross-floor ends are explicitly marked.
+        # Orthogonal XY projection of the estimate; cross-floor stubs are not physical routes.
         for cable in plan.cables:
+            if not (self.show_lan if cable.kind == "lan" else self.show_power) and ("cable", cable.id) != selected_key:
+                continue
             r1, o1 = locations[cable.from_id]
             r2, o2 = locations[cable.to_id]
             if floor_id not in (r1.floor_id, r2.floor_id):
@@ -150,10 +188,15 @@ class FloorView(QGraphicsView):
             same = r2.floor_id == floor_id
             x2, y2 = ((r2.x_m + o2.x_m) * METRE, (r2.y_m + o2.y_m) * METRE) if same else (x1 + 36, y1 - 36)
             key = ("cable", cable.id)
-            color = c.accent if cable.kind == "lan" else c.danger
+            color = c.accent if cable.kind == "lan" else c.text_muted
             style = Qt.PenStyle.DashLine if cable.kind == "lan" else Qt.PenStyle.DotLine
-            line = scene.addLine(x1, y1, x2, y2, pen(color, 3 if key == selected_key else 1.5, style))
-            self._mark(line, key, 2).setToolTip(f"{cable.kind} · {object_name(o1)} → {object_name(o2)}")
+            tooltip = (f"{'LAN' if cable.kind == 'lan' else 'Питание'} · {object_name(o1)} ↔ {object_name(o2)}"
+                       f"\nОценка длины: {length_m(positions[cable.from_id], positions[cable.to_id]):g} м (с запасом)")
+            points = ((x1, y1, x2, y1), (x2, y1, x2, y2)) if same else ((x1,y1,x2,y2),)
+            for ax,ay,bx,by in points:
+                if (ax,ay) != (bx,by):
+                    line = scene.addLine(ax,ay,bx,by,pen(color, 3 if key == selected_key else 1.5, style))
+                    self._mark(line,key,2).setToolTip(tooltip)
             if not same:
                 self._text(f"→ {floor_names[r2.floor_id]}", x2, y2 - 12, color, key, 4)
         for room in rooms:
@@ -168,13 +211,24 @@ class FloorView(QGraphicsView):
                                                3 if key == selected_key else 1), QBrush(fill))
                 self._mark(node, key, 6).setToolTip(f"{object_name(item)}\n{item.x_m:g}; {item.y_m:g} м · {item.rotation}°"
                                                   + (f"\nТО: {item.hardware.name}" if item.hardware else ""))
-                # Orientation tick makes rotations of square footprints observable too.
+                # Pictograms distinguish even square footprints; full labels remain in the tree.
                 centre = rect.center()
-                direction = {0: (0, -rect.height()/2), 90: (rect.width()/2, 0),
-                             180: (0, rect.height()/2), 270: (-rect.width()/2, 0)}[item.rotation]
-                self._mark(scene.addLine(centre.x(), centre.y(), centre.x()+direction[0], centre.y()+direction[1],
-                                         pen(c.text_muted, 1.5)), key, 7)
-                self._text(object_name(item), rect.x() + 2, rect.y() + 1, c.text, key, 8, max(rect.width() - 4, 1))
+                show_label = self.show_labels and rect.height() >= 34 and rect.width() >= 45
+                size = max(1., min(30., rect.width()-4, rect.height()-(17 if show_label else 4)))
+                symbol = scene.addPixmap(pictogram(item.kind, c.text))
+                symbol.setScale(size / 48.)
+                symbol.setPos(centre.x()-size/2, rect.y()+2 if show_label else centre.y()-size/2)
+                self._mark(symbol,key,7).setToolTip(node.toolTip())
+                # Small orientation mark on the corresponding edge, not over the icon.
+                if item.rotation in (0,180):
+                    y = rect.top() if item.rotation == 0 else rect.bottom()
+                    tick = (centre.x()-min(5.,rect.width()/4), y, centre.x()+min(5.,rect.width()/4), y)
+                else:
+                    x = rect.right() if item.rotation == 90 else rect.left()
+                    tick = (x,centre.y()-min(5.,rect.height()/4),x,centre.y()+min(5.,rect.height()/4))
+                self._mark(scene.addLine(*tick,pen(c.accent,2)),key,8).setToolTip(node.toolTip())
+                if show_label:
+                    self._text(object_name(item), rect.x()+2, rect.bottom()-15, c.text, key, 8, max(rect.width()-4,1))
         bounds = scene.itemsBoundingRect()
         if not rooms:
             bounds = rect_m(0, 0, 5, 4)
@@ -317,9 +371,10 @@ class SpatialPlanDialog(QDialog):
         self.floors = QComboBox()
         row.addWidget(self.floors, 1)
         self._button(row, "floor_add", "+ Этаж", self.add_floor)
-        self._button(row, "floor_edit", "Свойства", self.edit_floor)
-        self._button(row, "floor_delete", "Удалить этаж", self.delete_floor)
-        self.grid = QCheckBox("Сетка 0,25 м")
+        self._button(row, "floor_edit", "Свойства этажа", self.edit_floor)
+        self._button(row, "floor_delete", "Удалить этаж", self.delete_floor).setProperty("role", "danger")
+        self.grid = QCheckBox("Привязка 0,25 м")
+        self.grid.setToolTip("Показывать сетку и привязывать новые координаты к шагу 0,25 м")
         self.grid.setChecked(True)
         self.grid.toggled.connect(self._grid_changed)
         row.addWidget(self.grid)
@@ -335,20 +390,33 @@ class SpatialPlanDialog(QDialog):
         self.tree.setHeaderLabels(["Элементы этажа"])
         self.tree.setMinimumWidth(220)
         side.addWidget(self.tree, 1)
+        side.addWidget(QLabel("Создание элементов"))
         actions = QGridLayout()
+        edits = QGridLayout()
         for i, (key, text, fn) in enumerate((
             ("room_add", "+ Помещение", self.add_room), ("object_add", "+ Объект", self.add_object),
-            ("opening_add", "+ Проём", self.add_opening), ("cable_add", "+ Кабель", self.add_cable),
-            ("edit", "Свойства", self.edit_selected), ("duplicate", "Копировать", self.duplicate_object),
-            ("rotate", "Поворот 90°", self.rotate_object), ("binding", "ТО / ПО…", self.bind_object),
-            ("detail", "Детализировать", self.detail_room), ("delete", "Удалить", self.delete_selected),
+            ("opening_add", "+ Дверь / окно", self.add_opening), ("cable_add", "+ Соединение", self.add_cable),
+            ("edit", "Свойства", self.edit_selected), ("duplicate", "Дублировать", self.duplicate_object),
+            ("rotate", "Поворот 90°", self.rotate_object), ("binding", "Привязать ТО / ПО…", self.bind_object),
+            ("detail", "Детализировать…", self.detail_room), ("delete", "Удалить", self.delete_selected),
         )):
             button = QPushButton(text)
+            self._decorate(button, key)
+            if key == "delete":
+                button.setProperty("role", "danger")
             button.clicked.connect(fn)
             self._buttons[key] = button
-            actions.addWidget(button, i // 2, i % 2)
+            if i < 4:
+                actions.addWidget(button, i // 2, i % 2)
+            else:
+                edits.addWidget(button, (i-4) // 2, (i-4) % 2)
         side.addLayout(actions)
-        self._button(side, "allocations", "Сверка с Hybrid…", self.allocations)
+        side.addWidget(QLabel("Выбранный элемент"))
+        side.addLayout(edits)
+        side.addWidget(QLabel("Анализ всего плана"))
+        self._button(side, "auto_wire", "Автосоединения…", self.auto_wire)
+        self._button(side, "engineering", "Инженерный анализ…", self.engineering).setProperty("role", "primary")
+        self._button(side, "allocations", "Сверка с выбором Hybrid…", self.allocations)
         self.info = QLabel()
         self.info.setWordWrap(True)
         self.info.setTextFormat(Qt.TextFormat.PlainText)
@@ -359,7 +427,19 @@ class SpatialPlanDialog(QDialog):
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([850, 300])
         layout.addWidget(splitter, 1)
-        legend = QLabel("Колесо — масштаб · средняя кнопка — панорама · LAN — штрих · питание — точки · проёмы — толстые линии")
+        legend_row = QHBoxLayout()
+        for attr, text, tip in (("show_lan", "LAN — штрих", "Показать сетевые линии"),
+                                ("show_power", "Питание — точки", "Показать силовые линии"),
+                                ("show_labels", "Подписи объектов", "Показать названия на крупных объектах")):
+            check = QCheckBox(text)
+            check.setChecked(True)
+            check.setToolTip(tip)
+            check.toggled.connect(lambda value, a=attr: self._visibility(a,value))
+            legend_row.addWidget(check)
+        legend_row.addStretch(1)
+        layout.addLayout(legend_row)
+        legend = QLabel("ЛКМ — выбрать / переместить · двойной щелчок — свойства · колесо — масштаб · средняя кнопка — панорама. "
+                        "Окна — сплошной синий отрезок, двери — толстый штрих. Малые объекты подписаны в дереве.")
         legend.setWordWrap(True)
         legend.setObjectName("mutedText")
         layout.addWidget(legend)
@@ -379,7 +459,7 @@ class SpatialPlanDialog(QDialog):
         row2.addStretch(1)
         self._button(row2, "close", "Закрыть", self.accept)
         layout.addLayout(row2)
-        self.view.setToolTip("ЛКМ: выбор и перенос объекта/комнаты; двойной щелчок: свойства; колесо: масштаб; средняя кнопка: панорама. Линии кабелей условные.")
+        self.view.setToolTip("ЛКМ: выбор и перенос объекта/комнаты; двойной щелчок: свойства; колесо: масштаб; средняя кнопка: панорама. Длина кабеля — ортогональная оценка, не реальная трасса.")
         self.floors.currentIndexChanged.connect(self._floor_changed)
         self.tree.currentItemChanged.connect(self._tree_changed)
         self.tree.itemDoubleClicked.connect(lambda _item, _column: self.edit_selected())
@@ -393,8 +473,22 @@ class SpatialPlanDialog(QDialog):
     def plan(self):
         return self.editor.plan
 
+    def _decorate(self, button, key):
+        if key in STANDARD_ICONS:
+            button.setIcon(self.style().standardIcon(getattr(QStyle.StandardPixmap, STANDARD_ICONS[key])))
+        elif key in {"opening_add", "cable_add", "auto_wire", "rotate", "binding", "detail"}:
+            glyph = {"opening_add":"door", "rotate":"rotate", "binding":"binding", "detail":"room"}.get(key,"lan")
+            button.setIcon(icon(glyph, colors().text))
+        button.setToolTip(ACTION_HINTS.get(key, button.text()))
+        button.setAccessibleName(button.text())
+
+    def _visibility(self, attr, value):
+        setattr(self.view, attr, value)
+        self._render()
+
     def _button(self, layout, key, text, callback):
         button = QPushButton(text)
+        self._decorate(button, key)
         button.clicked.connect(callback)
         self._buttons[key] = button
         layout.addWidget(button)
@@ -403,11 +497,13 @@ class SpatialPlanDialog(QDialog):
     def floor_id(self):
         return self.floors.currentData()
 
-    def _tree_item(self, parent, key, text, tooltip=""):
+    def _tree_item(self, parent, key, text, tooltip="", glyph=None):
         item = QTreeWidgetItem(parent, [text])
         if key:
             item.setData(0, Qt.ItemDataRole.UserRole, key)
             self._tree_items[key] = item
+        if glyph:
+            item.setIcon(0, icon(glyph, colors().text))
         if tooltip:
             item.setToolTip(0, tooltip)
         return item
@@ -438,12 +534,12 @@ class SpatialPlanDialog(QDialog):
             if room.floor_id != floor_id:
                 continue
             title = room.name + (" [количества]" if room.declared is not None else "")
-            parent = self._tree_item(self.tree, ("room", room.id), title)
+            parent = self._tree_item(self.tree, ("room", room.id), title, glyph="room")
             for item in room.objects:
                 self._tree_item(parent, ("object", item.id), object_name(item),
-                                (item.hardware.name if item.hardware else "Без привязки ТО"))
+                                f"{OBJECT_SPECS[item.kind].title} · " + (item.hardware.name if item.hardware else "Без привязки ТО"), glyph=item.kind)
             for opening in room.openings:
-                self._tree_item(parent, ("opening", opening.id), f"{'Дверь' if opening.kind == 'door' else 'Окно'} · {opening.wall}")
+                self._tree_item(parent, ("opening", opening.id), f"{'Дверь' if opening.kind == 'door' else 'Окно'} · {WALL_NAMES[opening.wall]}", glyph=opening.kind)
         locations = self.plan.object_locations()
         group = self._tree_item(self.tree, None, "Соединения")
         for cable in self.plan.cables:
@@ -451,7 +547,7 @@ class SpatialPlanDialog(QDialog):
             r2, o2 = locations[cable.to_id]
             if floor_id in (r1.floor_id, r2.floor_id):
                 text = f"{'LAN' if cable.kind == 'lan' else 'Питание'}: {object_name(o1)} → {object_name(o2)}"
-                self._tree_item(group, ("cable", cable.id), text, text)
+                self._tree_item(group, ("cable", cable.id), text, text, glyph=cable.kind)
         self.tree.expandAll()
         if self._key not in self._tree_items:
             self._key = next((k for k in self._tree_items if k[0] == "room"), None)
@@ -507,6 +603,8 @@ class SpatialPlanDialog(QDialog):
             "object_add": room is not None and room.declared is None,
             "opening_add": room is not None and room.declared is None,
             "cable_add": len(self.plan.object_locations()) >= 2,
+            "auto_wire": len(self.plan.object_locations()) >= 2,
+            "engineering": bool(self.plan.rooms),
             "edit": kind is not None, "delete": kind is not None,
             "duplicate": kind == "object", "rotate": kind == "object", "binding": kind == "object",
             "detail": room is not None and room.declared is not None,
@@ -523,18 +621,27 @@ class SpatialPlanDialog(QDialog):
         count = len(self.plan.rooms)
         mode = "Черновик; первая правка сохранит план" if self.editor.stored is None else "Изменения сохраняются сразу"
         self.status.setText(f"{mode} · {len(self.plan.floors)} эт. · {count} пом. · {len(self.plan.cables)} связей. "
-                            "Старая количественная смета не изменяется. Кабели — условные линии.")
+                            "Инженерная смета доступна отдельно; в CAPEX/TCO не перенесена.")
 
     def _selection_text(self, room):
+        if self._key and self._key[0] == "cable":
+            c = next(c for c in self.plan.cables if c.id == self._key[1])
+            loc = self.plan.object_locations()
+            pos = coordinates(self.plan)
+            return (f"{'LAN' if c.kind == 'lan' else 'Питание'}: {object_name(loc[c.from_id][1])} ↔ {object_name(loc[c.to_id][1])}"
+                    f"\nПорты: {c.from_port or 'не задан'} / {c.to_port or 'не задан'} · {length_m(pos[c.from_id],pos[c.to_id]):g} м (оценка)")
         if room is None:
-            return "Выберите помещение или элемент на плане."
+            return "Выберите помещение для добавления объектов. Чтобы начать с нуля, создайте этаж и помещение."
         if room.declared is not None:
             d = room.declared
             return (f"{room.name}: ПК {d.workstations}, МФУ {d.printers}, серверы {d.servers}, "
-                    f"сеть {d.network_devices}, Wi-Fi {d.wifi_points}. Координаты не заданы.")
+                    f"сеть {d.network_devices}, Wi-Fi {d.wifi_points}. Координаты не заданы. Нажмите «Детализировать…», чтобы разместить оборудование.")
         if self._key and self._key[0] == "object":
             _, item = self.plan.object_locations()[self._key[1]]
             return f"{object_name(item)} · {item.x_m:g}; {item.y_m:g} м · {item.rotation}°\nТО: {item.hardware.name if item.hardware else '—'}\nПО: {', '.join(r.name for r in item.software) or '—'}"
+        if self._key and self._key[0] == "opening":
+            o = next(o for o in room.openings if o.id == self._key[1])
+            return f"{room.name} · {'Дверь' if o.kind == 'door' else 'Окно'} · {WALL_NAMES[o.wall]} стена · {o.width_m:g} м"
         return f"{room.name} · {room.area:g} м² · объектов: {len(room.objects)}"
 
     def _commit(self, plan, label, *, floor_id=None, key=None, checkpoint=False, fit=False):
@@ -711,14 +818,68 @@ class SpatialPlanDialog(QDialog):
             end = next(ident for _, ident in options if ident != start)
             self._cable_form(Cable(new_id(), "lan", start, end))
 
+    def auto_wire(self):
+        form = EditForm("Автоматические соединения", self)
+        lan = form.check("Добавить LAN к ближайшим коммутаторам / роутерам", True)
+        power = form.check("Добавить питание от розеток / ИБП", True)
+        note = QLabel("Существующие линии и порты сохраняются. Новые устройства не создаются. "
+                      "Уточните тип общих сетевых устройств (коммутатор или роутер). "
+                      "Используются типовые ёмкости портов; препятствия и реальная электрика не моделируются.")
+        note.setWordWrap(True)
+        form.layout_.addRow(note)
+        def save():
+            proposed = suggest_connections(self.plan, lan=lan.isChecked(), power=power.isChecked())
+            added = proposed.cables[len(self.plan.cables):]
+            if not added:
+                QMessageBox.information(form, "Автосоединения", "Новых допустимых по условным портам соединений нет. Проверьте инженерные замечания.")
+                return
+            counts = {k: sum(c.kind == k for c in added) for k in ("lan","power")}
+            pos = coordinates(proposed)
+            metres = {k: sum(length_m(pos[c.from_id],pos[c.to_id]) for c in added if c.kind == k) for k in counts}
+            text = (f"Добавить LAN: {counts['lan']} линий ({metres['lan']:.2f} м); "
+                    f"питание: {counts['power']} линий ({metres['power']:.2f} м)?\n"
+                    "Существующие связи останутся. Одна операция Undo. После добавления проверьте инженерные замечания.")
+            if QMessageBox.question(form,"Автосоединения",text,QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                self._commit(proposed,"автосоединения")
+        form.run(save)
+
+    def engineering(self):
+        from ui_qt.dialogs.spatial_engineering_dialog import SpatialEngineeringDialog
+        def show():
+            self.editor.check_session()
+            result = self.editor.presenter.spatial_engineering(self.plan)
+            dialog = SpatialEngineeringDialog(result,self)
+            dialog.exec()
+            key = dialog.target
+            if not key:
+                return
+            kind, ident = key
+            if kind == "cable":
+                cable = next(c for c in self.plan.cables if c.id == ident)
+                room = self.plan.object_locations()[cable.from_id][0]
+            elif kind == "object":
+                room = self.plan.object_locations()[ident][0]
+            elif kind == "room":
+                room = room_of(self.plan, ident)
+            else:
+                room = next(r for r in self.plan.rooms if any(o.id == ident for o in r.openings))
+            self.refresh(floor_id=room.floor_id,key=key,fit=True)
+        self._safe(show)
+
     def _cable_form(self, cable):
         form = EditForm("Соединение", self)
         kind = form.combo("Тип", CABLES, cable.kind)
         options = self._endpoint_options()
         a = form.combo("От объекта", options, cable.from_id)
         b = form.combo("К объекту", options, cable.to_id)
-        p1 = form.line("Порт отправителя", cable.from_port)
-        p2 = form.line("Порт получателя", cable.to_port)
+        p1 = form.line("Порт первого объекта", cable.from_port)
+        p2 = form.line("Порт второго объекта", cable.to_port)
+        p1.setPlaceholderText("Например: 1 / OUT-1")
+        p2.setPlaceholderText("Например: 2 / IN-1")
+        note = QLabel("LAN и питание различаются типом. Пустой порт означает неизвестный номер. Инженерный анализ проверит совместимость.")
+        note.setWordWrap(True)
+        form.layout_.addRow(note)
         def save():
             item = replace(cable, kind=kind.currentData(), from_id=a.currentData(), to_id=b.currentData(),
                            from_port=p1.text().strip(), to_port=p2.text().strip())

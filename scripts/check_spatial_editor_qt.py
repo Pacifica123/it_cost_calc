@@ -17,8 +17,10 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from domain.planning.spatial import Cable, Floor, Opening, SpatialObject, SpatialPlan, SpatialRoom
+from domain.planning.spatial import Cable, Floor, OBJECT_SPECS, Opening, SpatialObject, SpatialPlan, SpatialRoom
 from ui_qt.dialogs.spatial_plan_dialog import METRE, SpatialPlanDialog
+from ui_qt.dialogs.spatial_engineering_dialog import SpatialEngineeringDialog
+from ui_qt.design.spatial_icons import pictogram
 from ui_qt.design.theme_manager import ThemeManager
 from ui_qt.presenters.app_presenter import QtAppPresenter
 from ui_qt.presenters.rooms_presenter import RoomsPresenter
@@ -48,6 +50,19 @@ def main():
         assert ("object", "pc") in dialog._tree_items
         assert ("cable", "c") in dialog._tree_items
         assert dialog.view.scene().items()
+        assert not dialog._tree_items[("object", "pc")].icon(0).isNull()
+        assert all(not pictogram(kind, "#17212f").isNull() for kind in OBJECT_SPECS)
+        assert dialog._buttons["auto_wire"].toolTip() and dialog._buttons["engineering"].isEnabled()
+        dialog._visibility("show_lan",False)
+        assert not any(tuple(item.data(0) or ()) == ("cable","c") for item in dialog.view.scene().items())
+        dialog._visibility("show_lan",True)
+        assert any(tuple(item.data(0) or ()) == ("cable","c") for item in dialog.view.scene().items())
+        report = SpatialEngineeringDialog(presenter.spatial_engineering(dialog.plan),dialog)
+        assert report.tabs.count()==7
+        assert report.tabs.widget(1).rowCount()==1
+        report.tabs.widget(1).cellDoubleClicked.emit(0,0)
+        assert report.target==("cable","c")
+        report.close()
         assert app.active_session().revision == revision
         viewport = dialog.view.viewport()
         p = dialog.view.mapFromScene(QPointF(METRE, METRE))
@@ -77,7 +92,7 @@ def main():
         qt.processEvents()
         dialog.close()
         qt.processEvents()
-    print("Spatial editor: render, drag, persistence, history, floors, theme OK")
+    print("Spatial editor: render, icons, visibility, engineering tabs, drag, persistence, history, floors, theme OK")
 
 
 if __name__ == "__main__":

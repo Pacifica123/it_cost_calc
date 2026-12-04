@@ -107,9 +107,12 @@ def utilization_factor(room_index: float) -> float:
     return 0.66
 
 
-def estimate_room(room: Room, prices: RoomPrices | None = None) -> RoomEstimate:
+def estimate_room(room: Room, prices: RoomPrices | None = None, *, height_m: float | None = None) -> RoomEstimate:
     prices = prices or RoomPrices()
-    width, length = max(0.5, room.width_m), max(0.5, room.length_m)
+    # Legacy estimates clamp dimensions; a detailed plan already validates actual geometry.
+    width, length = ((max(0.5, room.width_m), max(0.5, room.length_m)) if height_m is None
+                     else (room.width_m, room.length_m))
+    height_m = WALL_HEIGHT_M if height_m is None else height_m
     area = width * length
     lines: list[CostLine] = []
 
@@ -141,7 +144,7 @@ def estimate_room(room: Room, prices: RoomPrices | None = None) -> RoomEstimate:
         lines.append(CostLine("СКС", "Кабель-канал двухсекционный, 2 м", "шт.", math.ceil(channel_meters / CHANNEL_PIECE_M), prices.channel_piece))
 
     # Climate
-    volume = area * WALL_HEIGHT_M
+    volume = area * height_m
     building = volume * BUILDING_HEAT_W_PER_M3["windows" if room.has_windows else "no_windows"]
     people = (room.workstations if not room.server_room else 0) * PERSON_HEAT_W
     equipment = (
@@ -161,7 +164,7 @@ def estimate_room(room: Room, prices: RoomPrices | None = None) -> RoomEstimate:
     has_pcs = room.workstations > 0 and not room.server_room
     technical = room.server_room or (not room.workstations and room.servers > 0)
     lux = ILLUMINANCE_LX["pc"] if has_pcs else ILLUMINANCE_LX["technical"] if technical else ILLUMINANCE_LX["office"]
-    height = WALL_HEIGHT_M - WORK_SURFACE_M
+    height = max(0.1, height_m - WORK_SURFACE_M)
     index = area / (height * (width + length))
     eta = utilization_factor(index)
     luminaires = max(1, math.ceil(lux * area * MAINTENANCE_FACTOR / (prices.luminaire_flux_lm * eta)))
