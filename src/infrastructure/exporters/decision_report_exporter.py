@@ -172,6 +172,17 @@ def build_decision_report_markdown(report: Mapping[str, Any]) -> str:
             "",
         ]
     )
+    if report.get("spatial_plan") is not None:
+        spatial = _mapping(report.get("spatial_comparison"))
+        lines.extend(["", "## 10. Пространственная модель", "Сохранённый план. Смета помещений пока не включена в итоговый CAPEX/TCO.",
+                      "Длины внутри этажей — только нанесённые линии; количественные помещения не содержат геометрии оборудования.",
+                      "| Этаж | Отметка, м | Помещения | Площадь, м² | Раб. места | Размещено | Без расстановки | LAN, м | Питание, м | Межэтажные связи |",
+                      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
+        for row in _sequence(spatial.get("floors")):
+            if isinstance(row, Mapping):
+                values = [_md(row.get(key, "")) for key in ("name", "elevation_m", "rooms", "area_m2", "workstations", "placed", "declared_rooms", "lan_m", "power_m", "cross_links")]
+                lines.append("| " + " | ".join(values) + " |")
+        lines.append(f"\nМежэтажные линии отдельно: LAN {spatial.get('cross_lan_m', 0)} м, питание {spatial.get('cross_power_m', 0)} м.")
     return "\n".join(lines)
 
 

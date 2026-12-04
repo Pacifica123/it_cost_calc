@@ -84,6 +84,25 @@ def build_decision_report_docx(
             document.paragraph(str(paragraph))
         for table in section.get("tables", []):
             document.table(table.get("header", []), table.get("rows", []), caption=table.get("caption"))
+    if report.get("spatial_plan") is not None:
+        from domain.planning.spatial import SpatialPlan
+        from infrastructure.exporters.spatial_drawings import report_drawings, png
+        plan = SpatialPlan.from_mapping(report["spatial_plan"])
+        if plan.floors:
+            document.page_break()
+            document.heading("Графические приложения: пространственный план", 1)
+            document.paragraph("Сохранённая пространственная модель; чертежи условны. Смета помещений ещё не включена в итоговый CAPEX/TCO.")
+            for i, (key, drawing) in enumerate(report_drawings(plan), 1):
+                try:
+                    raster = png(drawing)
+                except ImportError:
+                    # The normal application export also supplies these portable SVGs.
+                    # Missing optional chart backend must not block a Word report.
+                    document.paragraph(f"Рисунок П.{i} – {drawing.title}. Растровое вложение недоступно; при экспорте из приложения см. {key}.svg.")
+                    continue
+                if i > 1:
+                    document.page_break()
+                document.image_png(*raster, caption=f"Рисунок П.{i} – {drawing.title}")
     return document
 
 

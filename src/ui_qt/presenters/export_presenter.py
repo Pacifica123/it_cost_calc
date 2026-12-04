@@ -33,12 +33,12 @@ class ExportPresenter:
         ExportMode(
             "full_decision_report",
             "Полный отчёт",
-            "JSON, Markdown, Word, CSV, интерактивный дашборд и сценарный анализ чувствительности.",
+            "JSON, Markdown, Word, CSV, интерактивный дашборд, чувствительность и SVG сохранённого плана.",
         ),
         ExportMode(
             "word_report",
             "Отчёт Word",
-            "DOCX: итоговый отчёт, доходность и риск NPV, планы по годам. Открывается в Word и LibreOffice.",
+            "DOCX: итоговый отчёт, доходность и риск NPV, планы по годам, чертежи сохранённого плана. Открывается в Word и LibreOffice.",
         ),
         ExportMode(
             "licenses_ics",

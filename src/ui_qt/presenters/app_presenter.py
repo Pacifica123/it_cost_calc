@@ -1500,6 +1500,7 @@ class QtAppPresenter:
         elif mode == "word_report":
             report = self._build_decision_report_snapshot()
             paths = {"docx": self._export_decision_report_docx(report, export_root / "decision_report.docx")}
+            paths.update(self._export_spatial_drawings(report, export_root))
         elif mode == "interactive_dashboard":
             report = self._build_decision_report_snapshot()
             paths = {
@@ -1534,7 +1535,7 @@ class QtAppPresenter:
     def _build_decision_report_snapshot(self) -> dict[str, Any]:
         """Build one DecisionReport snapshot reused by static and interactive exports."""
         scoped_inputs = self._scoped_decision_report_inputs()
-        return self.decision_report_builder.execute(
+        report = self.decision_report_builder.execute(
             project={
                 "id": "current-it-solution-choice",
                 "title": "Итоговый отчёт выбора ИТ-решения",
@@ -1555,6 +1556,15 @@ class QtAppPresenter:
                 "scoped_analysis_state": self._scoped_analysis_state(),
             },
         )
+        from ui_qt.presenters.rooms_presenter import RoomsPresenter
+        from domain.planning.spatial_visualization import compare_floors
+        from dataclasses import asdict
+
+        plan = RoomsPresenter(self).saved_spatial_plan()
+        if plan is not None:
+            report["spatial_plan"] = plan.to_mapping()
+            report["spatial_comparison"] = asdict(compare_floors(plan))
+        return report
 
     def export_decision_report(self) -> dict[str, Path]:
         export_root = self.generated_reports_dir()
@@ -1581,8 +1591,23 @@ class QtAppPresenter:
             ),
             "docx": self._export_decision_report_docx(report, export_root / "decision_report.docx"),
         }
+        drawings = self._export_spatial_drawings(report, export_root)
+        paths.update(drawings)
+        if drawings:
+            with paths["markdown"].open("a", encoding="utf-8") as stream:
+                stream.write("\n\n### Графические приложения (SVG)\n")
+                for path in drawings.values():
+                    stream.write(f"- [{path.stem}]({path.name})\n")
         self._record_export_paths("full_decision_report", paths)
         return paths
+
+    @staticmethod
+    def _export_spatial_drawings(report: Mapping[str, Any], export_root: Path) -> dict[str, Path]:
+        if report.get("spatial_plan") is None:
+            return {}
+        from domain.planning.spatial import SpatialPlan
+        from infrastructure.exporters.spatial_drawings import export_drawings
+        return export_drawings(SpatialPlan.from_mapping(report["spatial_plan"]), export_root)
 
     def _export_decision_report_docx(self, report: Mapping[str, Any], path: Path) -> Path:
         return export_decision_report_docx(
@@ -1652,7 +1677,7 @@ class QtAppPresenter:
                 room_settings.tariff_per_kwh,
             )
         if room_settings.rooms:
-            sections.append(("Инфраструктура помещений", rooms.report_section(rooms.build(room_settings))))
+            sections.append(("Инфраструктура помещений — количественная оценка", rooms.report_section(rooms.build(room_settings))))
         return sections
 
     def open_generated_reports_folder(self) -> Path:

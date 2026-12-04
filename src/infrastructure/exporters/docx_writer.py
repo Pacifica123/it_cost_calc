@@ -83,6 +83,7 @@ class DocxDocument:
     def __init__(self, title: str = "Отчёт") -> None:
         self.title = title
         self._body: list[str] = []
+        self._images: list[bytes] = []
 
     # --- blocks ---------------------------------------------------------------------------------
 
@@ -135,6 +136,30 @@ class DocxDocument:
             )
         out.append("</w:tr>")
         return "".join(out)
+
+    def image_png(self, payload: bytes, width: int, height: int, *, caption: str = "") -> None:
+        """Embed a PNG with a standard DrawingML relationship, fitted to the page."""
+        if width <= 0 or height <= 0 or not payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Invalid PNG or dimensions")
+        self._images.append(payload)
+        n = len(self._images)
+        # Reserve vertical space for the heading/caption. EMU: 914400 per inch.
+        cx = min(6000000, int(7200000 * width / height))
+        cy = max(1, round(cx * height / width))
+        self._body.append(
+            f'<w:p><w:pPr><w:jc w:val="center"/><w:keepNext/></w:pPr><w:r><w:drawing>'
+            f'<wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+            f'<wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{n}" name="Spatial drawing {n}"/>'
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            f'<pic:nvPicPr><pic:cNvPr id="{n}" name="Drawing {n}"/><pic:cNvPicPr/></pic:nvPicPr>'
+            f'<pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdImage{n}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+            f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+            '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+        )
+        if caption:
+            self.paragraph(caption, indent=False)
 
     def page_break(self) -> None:
         self._body.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
@@ -223,9 +248,13 @@ class DocxDocument:
             "<Application>IT Cost Calc</Application></Properties>"
         )
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
+            types = _CONTENT_TYPES.replace("</Types>", '<Default Extension="png" ContentType="image/png"/></Types>') if self._images else _CONTENT_TYPES
+            archive.writestr("[Content_Types].xml", types)
             archive.writestr("_rels/.rels", _ROOT_RELS)
-            archive.writestr("word/_rels/document.xml.rels", _DOC_RELS)
+            rels = "".join(f'<Relationship Id="rIdImage{n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/spatial{n}.png"/>' for n in range(1,len(self._images)+1))
+            archive.writestr("word/_rels/document.xml.rels", _DOC_RELS.replace("</Relationships>", rels + "</Relationships>"))
+            for n,payload in enumerate(self._images,1):
+                archive.writestr(f"word/media/spatial{n}.png",payload)
             archive.writestr("word/styles.xml", _STYLES)
             archive.writestr("word/document.xml", self.document_xml())
             archive.writestr("docProps/core.xml", core)

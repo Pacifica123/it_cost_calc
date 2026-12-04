@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication
 from domain.planning.spatial import Cable, Floor, OBJECT_SPECS, Opening, SpatialObject, SpatialPlan, SpatialRoom
 from ui_qt.dialogs.spatial_plan_dialog import METRE, SpatialPlanDialog
 from ui_qt.dialogs.spatial_engineering_dialog import SpatialEngineeringDialog
+from ui_qt.dialogs.spatial_visualization_dialog import SpatialVisualizationDialog
 from ui_qt.design.spatial_icons import pictogram
 from ui_qt.design.theme_manager import ThemeManager
 from ui_qt.presenters.app_presenter import QtAppPresenter
@@ -63,6 +64,20 @@ def main():
         report.tabs.widget(1).cellDoubleClicked.emit(0,0)
         assert report.target==("cable","c")
         report.close()
+        viz = SpatialVisualizationDialog(dialog.plan, "f1", dialog)
+        viz.show()
+        qt.processEvents()
+        assert viz.canvas.renderer().isValid()
+        first = viz.drawing
+        viz.angle.setValue(95)
+        assert viz.drawing != first and viz.canvas.renderer().isValid()
+        viz.floors.setCurrentIndex(0)
+        assert viz.drawing.spatial and any(e.key == "c" for e in viz.drawing.elements)
+        viz.mode.setCurrentIndex(1)
+        assert not viz.drawing.spatial and viz.floors.currentData() is not None
+        assert viz.comparison.rowCount() == 2
+        assert all(canvas.renderer().isValid() for _, canvas in viz.pair)
+        viz.close()
         assert app.active_session().revision == revision
         viewport = dialog.view.viewport()
         p = dialog.view.mapFromScene(QPointF(METRE, METRE))
@@ -92,7 +107,7 @@ def main():
         qt.processEvents()
         dialog.close()
         qt.processEvents()
-    print("Spatial editor: render, icons, visibility, engineering tabs, drag, persistence, history, floors, theme OK")
+    print("Spatial editor: render, icons, visibility, engineering tabs, 3D, comparison, drag, persistence, history, floors, theme OK")
 
 
 if __name__ == "__main__":

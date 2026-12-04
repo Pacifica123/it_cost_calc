@@ -44,6 +44,7 @@ ACTION_HINTS = {
     "delete": "Удалить выбранный элемент и его связанные кабели после подтверждения",
     "allocations": "Сравнить размещённое оборудование с выбранной конфигурацией",
     "auto_wire": "Предложить недостающие LAN и/или силовые связи, не меняя существующие",
+    "visualization": "Просмотр 3D, сравнение этажей и экспорт SVG без изменения плана",
     "engineering": "Рассчитать смету, кабельный журнал, топологию, ИБП, климат, свет и проверки",
     "fit": "Показать весь выбранный этаж",
     "save_draft": "Сохранить текущий черновик как план сессии",
@@ -53,7 +54,7 @@ STANDARD_ICONS = {"floor_add":"SP_FileDialogNewFolder", "floor_edit":"SP_FileDia
     "floor_delete":"SP_TrashIcon", "room_add":"SP_FileDialogNewFolder", "object_add":"SP_FileIcon",
     "edit":"SP_FileDialogDetailedView", "duplicate":"SP_FileDialogListView", "delete":"SP_TrashIcon",
     "fit":"SP_TitleBarMaxButton", "save_draft":"SP_DialogSaveButton", "close":"SP_DialogCloseButton",
-    "engineering":"SP_FileDialogDetailedView", "undo":"SP_ArrowBack", "redo":"SP_ArrowForward"}
+    "visualization":"SP_ComputerIcon", "engineering":"SP_FileDialogDetailedView", "undo":"SP_ArrowBack", "redo":"SP_ArrowForward"}
 
 STATUS = {"matched": "Согласовано", "unplaced": "Не всё размещено", "overallocated": "Избыток",
           "incompatible": "Несовместимо", "missing": "Нет в выборе", "ambiguous": "Неоднозначно",
@@ -416,6 +417,7 @@ class SpatialPlanDialog(QDialog):
         side.addWidget(QLabel("Анализ всего плана"))
         self._button(side, "auto_wire", "Автосоединения…", self.auto_wire)
         self._button(side, "engineering", "Инженерный анализ…", self.engineering).setProperty("role", "primary")
+        self._button(side, "visualization", "3D / сравнение / SVG…", self.visualization)
         self._button(side, "allocations", "Сверка с выбором Hybrid…", self.allocations)
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -843,6 +845,13 @@ class SpatialPlanDialog(QDialog):
                                     QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
                 self._commit(proposed,"автосоединения")
         form.run(save)
+
+    def visualization(self):
+        from ui_qt.dialogs.spatial_visualization_dialog import SpatialVisualizationDialog
+        def show():
+            self.editor.check_session()
+            SpatialVisualizationDialog(self.plan, self.floor_id(), self).exec()
+        self._safe(show)
 
     def engineering(self):
         from ui_qt.dialogs.spatial_engineering_dialog import SpatialEngineeringDialog

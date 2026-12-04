@@ -10,6 +10,7 @@ from math import ceil, floor, isfinite
 from domain.planning.spatial import (
     GRID_STEP_M, OBJECT_SPECS, Floor, SpatialObject, SpatialPlan, SpatialRoom, new_id,
 )
+from domain.planning.spatial_visualization import opening_points
 from ui_qt.presenters.rooms_presenter import RoomsPresenter
 
 
@@ -122,15 +123,6 @@ def room_of(plan: SpatialPlan, room_id: str) -> SpatialRoom:
     return next(r for r in plan.rooms if r.id == room_id)
 
 
-def opening_points(room, opening):
-    """Endpoints in floor coordinates, shared by scene render and tests."""
-    a, b = opening.offset_m - opening.width_m / 2, opening.offset_m + opening.width_m / 2
-    x, y = room.x_m, room.y_m
-    if opening.wall in ("top", "bottom"):
-        y += room.length_m if opening.wall == "bottom" else 0
-        return (x + a, y), (x + b, y)
-    x += room.width_m if opening.wall == "right" else 0
-    return (x, y + a), (x, y + b)
 
 
 class SpatialEditor:
