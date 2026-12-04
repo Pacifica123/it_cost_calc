@@ -1,5 +1,7 @@
 # Remove Tk legacy
 
+> Исторический документ этапа разработки. Не является описанием текущего UI. Актуальное состояние и ограничения: [overview.md](overview.md), [current product boundary](product_boundary.md). Ссылки на удалённые документы относятся к истории Git.
+
 ## Итог
 
 Патч завершает миграцию UI: активный desktop-интерфейс проекта теперь только PySide6/Qt. Tkinter/ttkbootstrap runtime, Treeview-CRUD и совместимые wrappers старого UI удалены.

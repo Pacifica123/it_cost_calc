@@ -12,8 +12,8 @@
 - **генетический подбор конфигурации** по ограничениям и критериям;
 - связку **ГА + AHP** для ранжирования найденных кандидатных конфигураций;
 - единый **DecisionReport** для объяснения итогового выбора, рисков и ограничений;
-- вспомогательную **ИТ-песочницу** для свободных черновых статей без смешивания со строгой аналитической моделью;
-- подготовку и обновление **каталога оборудования** через отдельный вспомогательный инструмент.
+- подготовку и обновление **каталога оборудования** через staging и отдельный вспомогательный инструмент;
+- планирование TCO, финансирования, лицензий, внедрения и помещений в разделе «Планы».
 
 ## Основные возможности
 
@@ -128,14 +128,13 @@ bash scripts/build_linux_appimage.sh
 - архитектурная схема: `docs/architecture/system_schema.md`
 - карта модулей: `docs/architecture/module_map.md`
 - карта данных: `docs/architecture/data_map.md`
-- сверка первых трёх пунктов devctl-очередности roadmap: `docs/architecture/roadmap_patch_sequence_status.md`
-- итоговая сводка roadmap концептуальной связанности: `docs/architecture/conceptual_cohesion_completion_summary.md`
 - текущая предметная схема CAPEX/OPEX и будущих признаков `scope`/`component_type`: `docs/architecture/current_subject_schema.md`
 - профили анализа ПО/ТО, критерии и ограничения прикладного слоя: `docs/architecture/analysis_scope_profiles.md`
 - единый формат кандидатных альтернатив: `docs/architecture/candidate_configurations.md`
 - TCO-модель и связь CAPEX/OPEX/электроэнергии с NPV: `docs/architecture/tco_npv_bridge.md`
 - единый итоговый отчёт выбора DecisionReport: `docs/architecture/decision_report.md`
-- будущая идея варианта C как универсального редактора компонентов: `docs/architecture/future_solution_component_editor_variant_c.md`
+- редактор компонентов: `docs/architecture/solution_component_contract.md`
+- актуальные границы продукта и совместимость старых данных: `docs/architecture/product_boundary.md`
 - подробное описание модулей: `docs/architecture/modules.md`
 - продуктовая идея: `docs/product/vision.md`
 - генетический алгоритм: `docs/research/genetic_algorithm.md`

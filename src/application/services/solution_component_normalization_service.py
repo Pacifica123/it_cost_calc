@@ -21,7 +21,6 @@ from domain import (
     CostModel,
     SolutionComponent,
     SolutionComponentNormalizationState,
-    SolutionComponentOrigin,
     ensure_solution_component,
     to_plain_data,
 )
@@ -341,34 +340,6 @@ class SolutionComponentNormalizationService:
         payload["metrics"] = metrics
         return payload
 
-    def build_legacy_sandbox_adapter(
-        self,
-        row: Mapping[str, Any],
-        *,
-        sandbox_category: str,
-    ) -> SolutionComponent:
-        """Manual adapter for future explicit conversion from legacy sandbox rows.
-
-        The adapter marks converted data as sandbox-originated and blocked by
-        default.  Future UI can ask the user to review it and then set strict
-        participation explicitly.
-        """
-
-        payload = dict(deepcopy(row))
-        payload.setdefault("id", f"{sandbox_category}:{payload.get('name', 'component')}")
-        payload.setdefault("name", str(payload.get("title") or payload.get("name") or "Черновик"))
-        payload.setdefault("origin", SolutionComponentOrigin.CONVERTED_SANDBOX.value)
-        payload.setdefault("strict_analysis_participation", False)
-        metadata = dict(payload.get("metadata", {})) if isinstance(payload.get("metadata"), Mapping) else {}
-        metadata.update(
-            {
-                "_legacy_sandbox": True,
-                "legacy_sandbox_category": sandbox_category,
-            }
-        )
-        payload["metadata"] = metadata
-        return self.normalize(payload)
-
     def _append_missing_identity_errors(
         self,
         model: SolutionComponent,
@@ -394,7 +365,7 @@ class SolutionComponentNormalizationService:
         warnings.append(
             "Запись помечена как legacy-песочница и не включается в строгую аналитику автоматически."
         )
-        blocking_errors.append("legacy sandbox row requires explicit manual conversion")
+        blocking_errors.append("legacy sandbox row is excluded from analysis")
 
     def _append_scope_profile_warnings(
         self,

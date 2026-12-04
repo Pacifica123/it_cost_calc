@@ -10,7 +10,7 @@ flowchart TB
         OPEX[OPEX]
         ENERGY[Электроэнергия]
         NPV[NPV]
-        INFRA[ИТ-песочница]
+        PLANS[Планы / помещения]
         SCUI[Редактор компонентов]
         AHPUI[AHP-анализ]
         CIUI[Анализ важности критериев]
@@ -45,7 +45,7 @@ flowchart TB
 
     subgraph INF[Инфраструктура]
         REPO[Runtime-репозитории]
-        STORE[JSON storage]
+        STORE[SQLite / Session]
         CSV[CSV exporter]
         DREXP[DecisionReport exporters]
         LOG[Logging]
@@ -62,7 +62,7 @@ flowchart TB
     NPV --> NPVS
     EXPORTUI --> UC
     DRUI --> UC
-    INFRA --> REPO
+    PLANS --> UC
     SCUI --> SCRUNTIME
     AHPUI --> UC
     CIUI --> UC
@@ -115,7 +115,7 @@ flowchart TB
 ## Практическое чтение карты
 
 - вкладки `CAPEX`/`ТО`/`ПО`, `OPEX`, `Электроэнергия`, `NPV`, `Экспорт`, `AHP` и `Анализ важности критериев` — это видимая часть основного аналитического сценария;
-- `ИТ-песочница` остаётся вспомогательной legacy-вкладкой: она пишет свободные статьи в runtime-хранилище с префиксом `legacy_infrastructure:`, но не является источником строгой предметной модели;
+- Старые свободные статьи сохраняются для совместимости данных, но не являются источником строгой предметной модели;
 - `Редактор компонентов` работает с `SolutionComponent` для нестандартных и составных случаев, а не заменяет быстрые вкладки ПО/ТО;
 - `application` связывает пользовательские действия с расчётами и хранением данных; переходная нормализация `scope`/`component_type`, профили ПО/ТО, адаптация к `CandidateConfiguration`, demo/control-сценарий и сборка `DecisionReport` выполняются здесь, а не в UI;
 - `domain` содержит математику и модели;

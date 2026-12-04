@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart LR
-    U[Пользователь] --> UI[UI на Tkinter]
+    U[Пользователь] --> UI[PySide6 / Qt]
 
     subgraph UIX[Вкладки]
         CAPEX[CAPEX / ТО / ПО]
@@ -13,7 +13,9 @@ flowchart LR
         NPV[NPV]
         ANALYSIS[AHP / GA / анализ важности]
         EXPORT[Экспорт]
-        SANDBOX[ИТ-песочница]
+        PLANS[Планы / помещения]
+        CAT[Каталог / staging]
+        COMP[Компоненты]
     end
 
     UI --> UIX
@@ -23,7 +25,9 @@ flowchart LR
     NPV --> APP
     ANALYSIS --> APP
     EXPORT --> APP
-    SANDBOX --> APP
+    PLANS --> APP
+    CAT --> APP
+    COMP --> APP
 
     APP --> NORM[RuntimeEntityNormalizationService]
     NORM --> PROFILE[AnalysisScopeProfileService]
@@ -42,7 +46,7 @@ flowchart LR
     DOM --> FIN[Финансы]
 
     APP --> INF[Инфраструктурные адаптеры]
-    INF --> RUNTIME[(Runtime JSON)]
+    INF --> RUNTIME[(SQLite / Session)]
     INF --> REPORTS[(CSV / JSON / Markdown отчёты)]
     INF --> LOGS[(Логи)]
 
@@ -63,7 +67,7 @@ flowchart LR
 - `TCOModelService` связывает CAPEX, OPEX, внедрение, сопровождение и электроэнергию.
 - `NpvReportService` использует рассчитанные затраты как основу финансовой оценки, а не как ручной повторный ввод.
 - `DecisionReportService` собирает компоненты, стоимость, альтернативы, результаты методов, NPV, риски и предупреждения в единый итоговый артефакт.
-- `ИТ-песочница` сохраняет legacy-сценарий свободных статей, но её записи отделены от строгой аналитики.
+- Старые свободные статьи сохраняются только для совместимости данных и не входят в строгую аналитику.
 
 ## Главный архитектурный принцип
 

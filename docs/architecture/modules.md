@@ -4,33 +4,9 @@
 
 ## 1. Пользовательский интерфейс
 
-### `src/ui/tabs/`
-**Ответственность:** пользовательские вкладки приложения.  
-**На вход получает:** команды пользователя, значения из форм, ссылки на сервисы и use case-объекты.  
-**На выходе формирует:** обновление таблиц, экранов, текстовых полей и вызовы прикладного слоя.
+### `src/ui_qt/`
 
-Основные вкладки:
-- `capex_tab.py`
-- `opex_tab.py`
-- `energy_tab.py`
-- `export_tab.py`
-- `npv_tab.py`
-- `infrastructure_tab.py`
-- `configuration_selection_tab.py`
-- `criteria_importance_tab.py`
-- `genetic_optimization_tab.py`
-- `base_scrollable_tab.py` — общий контейнер прокрутки для вкладок
-- `genetic_optimization_tab.py`
-
-### `src/ui/widgets/`
-**Ответственность:** переиспользуемые визуальные блоки.  
-**На вход получает:** готовые данные для отображения и callback-функции.  
-**На выходе формирует:** единообразное поведение UI-элементов.
-
-### `src/ui/dialogs/`
-**Ответственность:** модальные формы редактирования записей.  
-**На вход получает:** начальные значения полей и правила сохранения.  
-**На выходе формирует:** словарь/модель записи, подтверждение или отмену действия.
+Qt-интерфейс: `main_window.py`, `navigation/`, `screens/`, `presenters/`, `widgets/`, `dialogs/`, `models/`. Основные экраны: `software_workspace.py`, `technical_workspace.py`, `catalog_staging.py`, `component_editor.py`, `energy.py`, `npv.py`, `plans.py`, `export.py`. Расчёты выполняются в application/domain, presenters адаптируют результаты для отображения.
 
 ## 2. Прикладной слой
 

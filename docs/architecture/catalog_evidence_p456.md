@@ -10,7 +10,7 @@ commercial quote ───────────┼─> offers[] -> effective 
 browser capture ────────────┘
 
 EIS contracts ──────────────> procurement_benchmark (только статистика)
-Icecat ─────────────────────> specification_sources (только характеристики)
+локальное обогащение ───────> specification_sources (только характеристики)
 ```
 
 ## P4 — ЕИС / procurement benchmark

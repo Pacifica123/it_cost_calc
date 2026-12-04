@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import signal
 from pathlib import Path
 
@@ -36,7 +35,6 @@ def build_parser() -> argparse.ArgumentParser:
             "feed-download",
             "catalog-stage",
             "local-enrich",
-            "icecat-enrich",
             "eis-benchmark",
             "commercial-quote",
             "browser-capture",
@@ -123,23 +121,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--staging-ids",
         default="",
         help="Staging ID через запятую; пусто означает все доступные позиции.",
-    )
-    parser.add_argument(
-        "--icecat-username",
-        default="",
-        help="Логин Icecat; альтернативно ICECAT_USERNAME в окружении.",
-    )
-    parser.add_argument(
-        "--icecat-language",
-        default="EN",
-        help="Язык Icecat feature names. Для встроенного mapping рекомендуется EN.",
-    )
-    parser.add_argument("--icecat-manifest", help="Диагностический manifest enrichment.")
-    parser.add_argument(
-        "--icecat-delay",
-        type=float,
-        default=0.15,
-        help="Пауза между Icecat-запросами в секундах.",
     )
     parser.add_argument("--eis-manifest", help="Диагностический manifest применения ЕИС benchmark.")
     parser.add_argument(
@@ -325,49 +306,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Ошибка browser capture: {exc}", flush=True)
             return 10
         print(f"Browser capture добавлен: {capture_path}", flush=True)
-        return 0
-
-    if args.mode == "icecat-enrich":
-        if not args.staging_path:
-            parser.error("--staging-path is required for --mode icecat-enrich")
-        from application.services.catalog_enrichment_service import (
-            IcecatClient,
-            IcecatConfigurationError,
-            enrich_staging_records,
-        )
-        from application.services.catalog_staging_service import CatalogStagingService
-
-        username = args.icecat_username or os.environ.get("ICECAT_USERNAME", "")
-        token = os.environ.get("ICECAT_API_TOKEN", "")
-        staging_ids = tuple(
-            value.strip() for value in args.staging_ids.split(",") if value.strip()
-        )
-        try:
-            client = IcecatClient(
-                username=username,
-                api_token=token,
-                language=args.icecat_language,
-            )
-            summary = enrich_staging_records(
-                CatalogStagingService(Path(args.staging_path)),
-                client,
-                staging_ids=staging_ids,
-                manifest_path=args.icecat_manifest,
-                request_delay_seconds=max(0.0, args.icecat_delay),
-                progress=lambda message: print(message, flush=True),
-            )
-        except IcecatConfigurationError as exc:
-            print(f"Ошибка доступа Icecat: {exc}", flush=True)
-            return 7
-        result = summary.as_dict()
-        print(
-            "Icecat: "
-            f"совпало {result['matched']}, изменено {result['changed']}, "
-            f"недоступно {result['unavailable']}, ошибок {result['errors']}.",
-            flush=True,
-        )
-        if result["eligible"] and not result["matched"] and result["errors"]:
-            return 6
         return 0
 
     if args.mode == "feed-download":

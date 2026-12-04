@@ -10,7 +10,7 @@
 XLSX / CSV / YML / XML feeds ─┐
 commercial quote ─────────────┼─> federation -> offers[] -> staging
 browser capture ──────────────┘                    │
-                                                   ├─ Icecat -> specs
+                                                   ├─ offline -> specs
 EIS contract exports ──────────────────────────────└─ procurement benchmark
                                                         │
                                                         v
@@ -23,7 +23,7 @@ EIS contract exports ───────────────────�
 
 - структурированные supplier feeds через `Источник данных`;
 - коммерческие предложения через `Доп. данные → Импорт КП`;
-- Icecat как независимый источник технических характеристик;
+- автономное обогащение характеристик с маркировкой оценочных значений;
 - ЕИС XML/ZIP/JSON/CSV как статистика реально заключённых закупок;
 - единичный HTML/JSON-LD capture из обычного браузера как последний fallback;
 - legacy DNS/Yandex collectors остаются в CLI для исследований и replay.
@@ -34,7 +34,6 @@ EIS contract exports ───────────────────�
 - `data/examples/catalog/` — примеры нормализованных каталогов;
 - `data/generated/catalog/catalog_staging.json` — рабочий staging;
 - `data/generated/catalog/feed_runs/` — provenance скачанных feeds;
-- `data/generated/catalog/icecat_runs/` — manifests enrichment;
 - `data/generated/catalog/eis_runs/` — manifests procurement benchmark;
 - `data/generated/catalog/browser_captures/` — единичные локальные captures.
 
@@ -44,7 +43,7 @@ EIS contract exports ───────────────────�
 может исправить категорию, цену, характеристики и identity (`brand/model/MPN/GTIN`).
 Только подтверждённые готовые устройства переходят в ТО.
 
-ЕИС benchmark не является ценой расчёта. Icecat не является ценовым источником.
+ЕИС benchmark не является ценой расчёта. Оценочные значения не являются подтверждёнными рыночными данными.
 Это позволяет отдельно оценивать коммерческое предложение, техническую полноту и
 рыночную правдоподобность данных.
 

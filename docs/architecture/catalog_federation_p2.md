@@ -117,5 +117,4 @@ Staging предупреждает о stale effective price и конфликт�
   текущее наблюдение;
 - автоматическая оценка доверия к поставщику ещё не вводится;
 - спецификации исходных supplier feeds по-прежнему объединяются консервативно.
-  P3 добавляет отдельный Icecat enrichment поверх федерации; см.
-  `docs/architecture/catalog_enrichment_p3.md`.
+  Поверх федерации применяется автономное обогащение; см. `catalog_scale_offline_enrichment.md`.

@@ -7,7 +7,6 @@ from ui_qt.presenters import CatalogStagingPresenter, QtAppPresenter
 from ui_qt.dialogs.catalog_feed_source_dialog import CatalogFeedSourceDialog
 from ui_qt.dialogs.catalog_stage_file_dialog import CatalogStageFileDialog
 from ui_qt.dialogs.catalog_local_enrichment_dialog import CatalogLocalEnrichmentDialog
-from ui_qt.dialogs.catalog_icecat_enrichment_dialog import CatalogIcecatEnrichmentDialog
 from ui_qt.dialogs.catalog_procurement_benchmark_dialog import CatalogProcurementBenchmarkDialog
 from ui_qt.dialogs.catalog_commercial_quote_dialog import CatalogCommercialQuoteDialog
 from ui_qt.dialogs.catalog_browser_capture_dialog import CatalogBrowserCaptureDialog
@@ -385,8 +384,6 @@ class CatalogStagingScreen(QWidget):  # type: ignore[misc,valid-type]
         eis_action.triggered.connect(self.apply_procurement_benchmark)
         capture_action = evidence_menu.addAction("Захват браузера")
         capture_action.triggered.connect(self.capture_from_browser)
-        icecat_action = evidence_menu.addAction("Icecat (аккаунт)")
-        icecat_action.triggered.connect(self.enrich_icecat)
         evidence_button.setMenu(evidence_menu)
         approve_button = QPushButton("Подтвердить", self)
         approve_button.clicked.connect(self.approve_selected)
@@ -509,21 +506,6 @@ class CatalogStagingScreen(QWidget):  # type: ignore[misc,valid-type]
         self.refresh_data()
         self.details.setPlainText(
             "Автообогащение завершено. Оценочные данные помечены в карточках."
-        )
-
-    def enrich_icecat(self) -> None:
-        staging_ids = [
-            str(row.get("staging_id") or "")
-            for row in self.table.selected_rows()
-            if row.get("staging_id")
-        ]
-        dialog = CatalogIcecatEnrichmentDialog(self.presenter, staging_ids, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.completed:
-            return
-        self.filter_combo.setCurrentIndex(0)
-        self.refresh_data()
-        self.details.setPlainText(
-            "Характеристики обновлены. Проверьте метрики и предупреждения."
         )
 
     def import_commercial_quote(self) -> None:
