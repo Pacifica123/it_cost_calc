@@ -145,3 +145,46 @@ def test_configuration_details_uses_shared_pool_candidate(tmp_path: Path):
     assert details.components[0]["category"] == "Серверы"
     assert details.components[0]["quantity"] == "2"
     assert details.components[0]["cost"] == "100.00 ₽"
+
+
+def test_expert_ahp_reverses_ranking_and_preserves_pool(tmp_path):
+    app = _presenter(tmp_path)
+    scope = "software"
+    app.scoped_candidate_pool_service.replace(scope, [
+        {"id": "A", "name": "A", "metrics": {"functionality_score": 5, "support_score": 1}},
+        {"id": "B", "name": "B", "metrics": {"functionality_score": 1, "support_score": 5}},
+    ], source_label="test", source_method="ga")
+    default = app.run_ahp_for_candidate_pool(scope)
+    assert default["final"]["winner_id"] == "A"
+    pool = app.get_candidate_pool_snapshot(scope)
+    app.set_ahp_preferences(scope, [1/9])
+    assert app.get_ahp_result(scope) == {}
+    assert app.get_candidate_pool_snapshot(scope) == pool
+    expert = app.run_ahp_for_candidate_pool(scope)
+    assert expert["final"]["winner_id"] == "B"
+    assert expert["criteria"]["weights_source"] == "expert_pairwise"
+    assert expert["criteria"]["expert_matrix"]["CR"] == 0
+    assert app.session_store.move_history()  # undo calculation
+    assert app.session_store.move_history()  # undo expert preferences
+    assert app.get_ahp_preferences(scope) is None
+    assert app.get_ahp_result(scope) == default
+    assert app.session_store.move_history(redo=True)
+    assert app.get_ahp_preferences(scope)["pairs"] == [1/9]
+    assert app.get_ahp_result(scope) == {}
+    assert app.session_store.move_history(redo=True)
+    assert app.get_ahp_result(scope) == expert
+    app.set_ahp_preferences(scope, None)
+    assert app.run_ahp_for_candidate_pool(scope)["final"]["winner_id"] == "A"
+
+
+def test_expert_ahp_preferences_are_scoped_and_invalid_input_is_atomic(tmp_path):
+    import pytest
+    app = _presenter(tmp_path)
+    app.set_ahp_preferences("software", [3])
+    assert app.get_ahp_preferences("technical") is None
+    before = app.session_store.session_state()
+    with pytest.raises(ValueError):
+        app.set_ahp_preferences("software", [0])
+    assert app.session_store.session_state() == before
+    reopened = QtAppPresenter(repo_root=tmp_path, runtime_entities_path=tmp_path / "data/generated/runtime_entities.json")
+    assert reopened.get_ahp_preferences("software")["pairs"] == [3]

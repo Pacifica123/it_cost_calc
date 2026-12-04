@@ -224,3 +224,53 @@ def test_hybrid_screen_hosts_final_finance_cards():
     assert "layout.addWidget(self._build_finance_cards(), 0)" in source
     assert "self.presenter.financial_summary()" in source
     assert "format_money(finance.capex)" in source
+
+
+def test_ga_exact_check_is_opt_in_and_does_not_change_ga_result(tmp_path):
+    from dataclasses import replace
+    app = _app(tmp_path)
+    app.replace_entities({"licenses": [
+        {"name": f"License {i}", "quantity": 1, "price": 10+i,
+         "software_license_quantity": 1, "functionality_score": i+1, "support_score": 5-i}
+        for i in range(3)
+    ]})
+    presenter = GaPresenter(app, scope="software")
+    values = GaInput(population=8, generations=5, budget=500, min_units=1, max_units=3)
+    regular = presenter.run(values)
+    assert regular["ga_result"]["quality_check"]["reason"] == "disabled"
+    assert presenter.quality_text() == ""
+    exact = presenter.run(replace(values, exact_check=True))
+    check = exact["ga_result"]["quality_check"]
+    assert check["available"] and check["total_masks_checked"] == 8
+    assert exact["ga_result"]["best_mask"] == regular["ga_result"]["best_mask"]
+    assert exact["ga_result"]["best_agg"] == regular["ga_result"]["best_agg"]
+    assert exact["candidate_solutions"] == regular["candidate_solutions"]
+    assert "эталон=" in presenter.quality_text()
+
+
+def test_ga_exact_check_skips_large_input(tmp_path):
+    app = _app(tmp_path)
+    app.replace_entities({"licenses": [
+        {"name": f"License {i}", "quantity": 1, "price": 10+i,
+         "software_license_quantity": 1, "functionality_score": 4, "support_score": 4}
+        for i in range(13)
+    ]})
+    presenter = GaPresenter(app, scope="software")
+    result = presenter.run(GaInput(population=8, generations=5, budget=500,
+                                   min_units=1, max_units=3, exact_check=True))
+    check = result["ga_result"]["quality_check"]
+    assert result["status"] == "ok"
+    assert check["reason"] == "too_many_items"
+    assert check["max_items"] == 12
+    assert "13 позиций, лимит 12" in presenter.quality_text()
+
+
+def test_exact_ga_report_identifies_post_check_cost_tie_breaker():
+    from infrastructure.exporters.decision_report_exporter import _analysis_methods_summary
+    check = {"available": True, "feasible_count": 4, "total_masks_checked": 8,
+             "ga_best_score": 0.9, "exact_best_score": 0.95,
+             "top_overlap_count": 2, "top_solutions_limit": 4}
+    result = {"ga_result": {"quality_check": check, "cost_tie_breaker": {"status": "replaced"}}}
+    report = _analysis_methods_summary({"genetic_optimization": {"by_scope": {"software": result}}})
+    assert any("точный максимум=0.95" in line for line in report)
+    assert any("более дешёвый" in line for line in report)

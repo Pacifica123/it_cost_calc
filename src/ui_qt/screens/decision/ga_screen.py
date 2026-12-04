@@ -19,6 +19,7 @@ try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import (
         QAbstractSpinBox,
+        QCheckBox,
         QDoubleSpinBox,
         QFrame,
         QHBoxLayout,
@@ -83,6 +84,9 @@ class GaScreen(QWidget):  # type: ignore[misc,valid-type]
 
         self.result_hint = CompactLabel("Кандидатов пока нет", self, object_name="pageStatus")
         layout.addWidget(self.result_hint, 0)
+        self.quality_label = CompactLabel("", self, object_name="pageStatus")
+        self.quality_label.setWordWrap(True)
+        layout.addWidget(self.quality_label, 0)
         self.error_label = CompactLabel("", self, object_name="pageStatus")
         self.error_label.setWordWrap(True)
         self.error_label.setVisible(False)
@@ -206,6 +210,9 @@ class GaScreen(QWidget):  # type: ignore[misc,valid-type]
         row.setSpacing(10)
         row.addWidget(self._field_box("Мутация", self.mutation_input, defaults_panel), 1)
         row.addWidget(self._field_box("Seed", self.seed_input, defaults_panel), 1)
+        self.exact_input = QCheckBox("Точный перебор (≤ 12 позиций)", defaults_panel)
+        self.exact_input.setToolTip("Диагностика максимума GA; не заменяет результат поиска. До 4096 масок.")
+        row.addWidget(self.exact_input, 1)
         self.parameters_section = CollapsibleSection(
             "Параметры",
             defaults_panel,
@@ -282,6 +289,9 @@ class GaScreen(QWidget):  # type: ignore[misc,valid-type]
         self.best_table.refresh_state()
         has_result = summary.pool_count > 0
         self.result_hint.setVisible(not has_result)
+        quality = self.presenter.quality_text()
+        self.quality_label.setText(quality)
+        self.quality_label.setVisible(bool(quality))
         self.candidate_section.setVisible(has_result)
         self.best_section.setVisible(has_result)
         self.candidate_section.set_expanded(has_result)
@@ -300,6 +310,7 @@ class GaScreen(QWidget):  # type: ignore[misc,valid-type]
             budget=float(self.budget_input.value()),
             min_units=float(self.units_input.value()),
             max_units=float(self.max_units_input.value()),
+            exact_check=self.exact_input.isChecked(),
         )
 
     def run_primary_action(self) -> None:

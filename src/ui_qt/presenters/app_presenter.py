@@ -21,6 +21,7 @@ from application.services.project_csv_service import CsvPlan, prepare_csv_plan
 from application.services.scoped_candidate_pool_service import CandidatePoolSnapshot, ScopedCandidatePoolService
 from application.services.solution_component_runtime_service import SolutionComponentRuntimeService
 from domain.planning.project_passport import ProjectPassport
+from domain.decision.ahp.expert_preferences import evaluate_preferences
 from domain.decision.ahp.math_utils import ahp_priority_and_consistency, build_pairwise_matrix_from_scores
 from domain.decision.criteria_importance.pipeline import run_importance_pipeline
 from application.use_cases.build_decision_report import BuildDecisionReportUseCase
@@ -918,6 +919,39 @@ class QtAppPresenter:
             source_method=snapshot.source_method,
         )
 
+    def get_ahp_preferences(self, scope: str) -> dict[str, Any] | None:
+        profile = self.analysis_scope_profile_service.get_profile(scope)
+        state = self.session_store.session_state()
+        settings = state.get("ahp_preferences", {}).get(scope)
+        if settings is None:
+            return None
+        if not isinstance(settings, Mapping) or settings.get("criterion_ids") != list(profile.criterion_ids()):
+            raise ValueError("Состав критериев изменился. Сбросьте экспертную матрицу.")
+        if not isinstance(settings.get("pairs"), list):
+            raise ValueError("Экспертная матрица повреждена. Сбросьте её.")
+        evaluate_preferences(profile.criterion_ids(), settings["pairs"])
+        return deepcopy(settings)
+
+    def set_ahp_preferences(self, scope: str, pairs: list[float] | None) -> None:
+        if scope not in (ANALYSIS_SCOPE_SOFTWARE, ANALYSIS_SCOPE_TECHNICAL):
+            raise ValueError("Неизвестная область AHP.")
+        ids = list(self.analysis_scope_profile_service.get_profile(scope).criterion_ids())
+        if pairs is not None:
+            evaluation = evaluate_preferences(ids, pairs)
+            pairs = [evaluation["matrix"][i][j] for i in range(len(ids)) for j in range(i+1, len(ids))]
+
+        def persist(state: dict[str, Any]) -> None:
+            if pairs is None:
+                state.get("ahp_preferences", {}).pop(scope, None)
+            else:
+                state.setdefault("ahp_preferences", {})[scope] = {"criterion_ids": ids, "pairs": pairs}
+
+        stale = [f"ahp:{scope}", f"hybrid:{scope}", "npv", "npv_basis"]
+        if scope == ANALYSIS_SCOPE_TECHNICAL:
+            stale.append("electricity")
+        self.session_store.mutate_active_state(persist, stale_keys=tuple(stale),
+                                               history_label=f"Экспертные веса AHP: {scope}")
+
     def run_ahp_for_candidate_pool(self, scope: str) -> dict[str, Any]:
         """Rank the current scoped candidate pool with standalone AHP."""
 
@@ -966,6 +1000,14 @@ class QtAppPresenter:
         raw_weights = [max(0.0, weights_by_id.get(str(item.get("id")), 1.0)) for item in criteria]
         weights_total = sum(raw_weights) or float(len(raw_weights) or 1)
         criteria_weights = [value / weights_total for value in raw_weights]
+
+        expert = self.get_ahp_preferences(scope_key)
+        expert_diagnostics = None
+        weights_source = "analysis_scope_profile"
+        if expert is not None:
+            expert_diagnostics = evaluate_preferences([str(item["id"]) for item in criteria], expert["pairs"])
+            criteria_weights = expert_diagnostics["weights"]
+            weights_source = "expert_pairwise"
 
         alt_weights_per_criterion: list[list[float]] = []
         consistency_per_criterion: list[dict[str, Any]] = []
@@ -1037,7 +1079,8 @@ class QtAppPresenter:
                 "labels": [str(item.get("name") or item.get("id")) for item in criteria],
                 "directions": [str(item.get("direction") or "max") for item in criteria],
                 "weights": criteria_weights,
-                "weights_source": "analysis_scope_profile",
+                "weights_source": weights_source,
+                **({"expert_matrix": expert_diagnostics} if expert_diagnostics is not None else {}),
             },
             "alternatives": {
                 "ids": [str(item.get("id")) for item in alternatives],
@@ -1066,14 +1109,14 @@ class QtAppPresenter:
                 "candidate_pool_source": snapshot.source_label,
                 "source_method": snapshot.source_method,
                 "note": (
-                    "Scoped AHP uses profile criterion weights and score-derived alternative ratios; "
+                    "Scoped AHP uses profile or expert criterion weights and score-derived alternative ratios; "
                     "it is not an expert pairwise elicitation workflow for alternatives."
                 ),
             },
         }
         self._persist_scoped_result(
             "ahp_results", "ahp", scope_key, report,
-            parameters={"candidate_count": len(alternatives)},
+            parameters={"candidate_count": len(alternatives), "weights_source": weights_source},
             provenance={"producer": "scoped_ahp", "scope": scope_key},
             stale_keys=(f"hybrid:{scope_key}", "npv"),
         )

@@ -19,6 +19,7 @@ class GaInput:
     max_power: float | None = None
     min_units: float = 3.0
     max_units: float = 3.0
+    exact_check: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,11 +116,35 @@ class GaPresenter:
                 "mutation_rate": float(values.mutation_rate),
                 "seed": int(values.seed),
                 "top_solutions_limit": 8,
-                "quality_check_enabled": False,
+                "quality_check_enabled": bool(values.exact_check),
+                "quality_check_max_items": 12,
                 "max_random_attempts": 200,
             },
         )
         return result
+
+    def quality_text(self) -> str:
+        result = self.app_presenter.get_ga_result(self.scope)
+        ga = result.get("ga_result", {})
+        check = ga.get("quality_check", {})
+        if not check or check.get("reason") == "disabled":
+            return ""
+        if not check.get("available"):
+            if not check.get("enabled") and not result.get("parameters", {}).get("ga", {}).get("quality_check_enabled"):
+                return ""
+            if check.get("reason") == "too_many_items":
+                return f"Точный перебор пропущен: {check['item_count']} позиций, лимит {check['max_items']}."
+            return "Точный эталон недоступен: GA не завершил поиск."
+        if not check.get("feasible_count"):
+            return "Точный перебор: допустимых конфигураций нет."
+        matches = check.get("ga_best_matches_exact_best")
+        text = ("Максимум GA совпал с точным" if matches else "Максимум GA не совпал с точным")
+        text += (f"; GA={check['ga_best_score']:.6g}, эталон={check['exact_best_score']:.6g}; "
+                 f"масок {check['total_masks_checked']}, допустимых {check['feasible_count']}; "
+                 f"совпадение top-N по составу {check['top_overlap_count']}/{check['top_solutions_limit']}.")
+        if ga.get("cost_tie_breaker", {}).get("status") == "replaced":
+            text += " Итог GA затем заменён более дешёвым вариантом в пределах допуска."
+        return text
 
     def user_error_message(self, error: Exception | Mapping[str, Any]) -> str:
         if isinstance(error, Mapping):

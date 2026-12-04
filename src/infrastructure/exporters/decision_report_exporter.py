@@ -543,7 +543,38 @@ def _analysis_methods_summary(analysis_results: Mapping[str, Any]) -> list[str]:
         rows.append(
             "| legacy GA+AHP | совместимость старых экспортов; не основной UI-сценарий | сохранено в JSON |"
         )
+    for scope, payload in _method_payloads(analysis_results.get("ahp")):
+        criteria = payload.get("criteria", {})
+        if not isinstance(criteria, Mapping) or criteria.get("weights_source") != "expert_pairwise" or not isinstance(criteria.get("expert_matrix"), Mapping):
+            continue
+        diagnostic = criteria["expert_matrix"]
+        verdict = "согласовано" if diagnostic["consistent"] else "выше порога 0,10"
+        rows.extend(["", f"- AHP ({scope}): экспертная матрица, CR={diagnostic['CR']:.4f} ({verdict})."])
+        rows.append("- Веса: " + "; ".join(f"{name} = {weight:.4f}" for name, weight in zip(criteria["labels"], criteria["weights"])))
+    for scope, payload in _method_payloads(analysis_results.get("genetic_optimization")):
+        ga = payload.get("ga_result", {})
+        check = ga.get("quality_check", {}) if isinstance(ga, Mapping) else {}
+        if not isinstance(check, Mapping) or not check or check.get("reason") == "disabled":
+            continue
+        if check.get("available") and check.get("feasible_count") and all(key in check for key in ("ga_best_score", "exact_best_score", "total_masks_checked", "top_overlap_count", "top_solutions_limit")):
+            rows.extend(["", f"- GA ({scope}): полный перебор при фиксированной целевой функции и нормировке; "
+                         f"{check['total_masks_checked']} масок, максимум GA={check['ga_best_score']:.6g}, "
+                         f"точный максимум={check['exact_best_score']:.6g}, "
+                         f"совпадение top-N по составу {check['top_overlap_count']}/{check['top_solutions_limit']}."])
+            if ga.get("cost_tie_breaker", {}).get("status") == "replaced":
+                rows.append("- После проверки выбран более дешёвый вариант в пределах допуска GA.")
+        elif check.get("reason") == "too_many_items":
+            rows.extend(["", f"- GA ({scope}): полный перебор пропущен — {check['item_count']} позиций при лимите {check['max_items']}."])
     return rows
+
+
+def _method_payloads(value: Any) -> list[tuple[str, Mapping[str, Any]]]:
+    if not isinstance(value, Mapping):
+        return []
+    by_scope = value.get("by_scope")
+    if isinstance(by_scope, Mapping):
+        return [(str(scope), payload) for scope, payload in by_scope.items() if isinstance(payload, Mapping)]
+    return [("общий", value)]
 
 
 def _method_status(value: Any) -> str:

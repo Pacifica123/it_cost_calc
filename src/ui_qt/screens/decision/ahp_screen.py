@@ -4,12 +4,13 @@ from collections.abc import Callable
 from typing import Any
 
 from ui_qt.dialogs import ConfigurationDetailsDialog
+from ui_qt.dialogs.ahp_preferences_dialog import AhpPreferencesDialog
 from ui_qt.models import RowTableModel
 from ui_qt.presenters import AhpPresenter, ConfigurationDetailsPresenter, QtAppPresenter
 from ui_qt.widgets import CollapsibleSection, CompactLabel, SmartTable
 
 try:
-    from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+    from PySide6.QtWidgets import QFrame, QHBoxLayout, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
         raise
@@ -138,6 +139,9 @@ class AhpScreen(QWidget):  # type: ignore[misc,valid-type]
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.addStretch(1)
+        self.weights_button = QPushButton("Веса критериев…", self)
+        self.weights_button.clicked.connect(self._edit_weights)
+        actions.addWidget(self.weights_button, 0)
         self.run_button = QPushButton("Запустить AHP", self)
         self.run_button.setProperty("role", "primary")
         self.run_button.clicked.connect(self._run_ahp)
@@ -160,6 +164,27 @@ class AhpScreen(QWidget):  # type: ignore[misc,valid-type]
         self.ranking_section.set_expanded(summary.ranked_count > 0)
         self.criteria_section.set_expanded(False)
 
+    def _edit_weights(self) -> None:
+        app = self.presenter.app_presenter
+        scope = self.presenter.scope
+        try:
+            profile = app.analysis_scope_profile_service.get_profile(scope)
+            try:
+                saved = app.get_ahp_preferences(scope)
+            except ValueError as exc:
+                QMessageBox.warning(self, "AHP", str(exc))
+                saved = None
+            dialog = AhpPreferencesDialog(profile, saved, self)
+            if not dialog.exec():
+                return
+            app.set_ahp_preferences(scope, dialog.result_pairs)
+        except Exception as exc:
+            QMessageBox.warning(self, "AHP", str(exc))
+            return
+        self.refresh_data()
+        if self._on_result_changed is not None:
+            self._on_result_changed()
+
     def run_primary_action(self) -> None:
         self._run_ahp()
 
@@ -167,8 +192,10 @@ class AhpScreen(QWidget):  # type: ignore[misc,valid-type]
         try:
             self.presenter.run()
         except Exception as exc:  # pragma: no cover - GUI status fallback
+            self.refresh_data()
             self.status_label.setText("Ошибка AHP")
             self.status_label.setToolTip(str(exc))
+            return
         self.refresh_data()
         if self._on_result_changed is not None:
             self._on_result_changed()

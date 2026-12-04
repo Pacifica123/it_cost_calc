@@ -91,10 +91,19 @@ class AhpPresenter:
         report = self.app_presenter.get_ahp_result(self.scope)
         if report.get("status") == "ok":
             summary = self.summary()
-            return f"AHP готов: {summary.ranked_count} альтернатив."
+            criteria = report.get("criteria", {})
+            matrix = criteria.get("expert_matrix")
+            if matrix:
+                status = "согласовано" if matrix["consistent"] else "несогласованность выше порога"
+                return f"AHP: {summary.ranked_count} альтернатив. Экспертные веса; CR={matrix['CR']:.4f} ({status})."
+            return f"AHP готов: {summary.ranked_count} альтернатив. Веса профиля."
         if report:
             return str(report.get("reason") or "AHP не рассчитан.")
-        return "AHP ожидает запуск."
+        try:
+            expert = self.app_presenter.get_ahp_preferences(self.scope)
+        except ValueError as exc:
+            return str(exc)
+        return "AHP ожидает запуск. " + ("Экспертные веса сохранены." if expert else "Веса профиля.")
 
     def _status(self, report: Mapping[str, Any], pool_count: int) -> str:
         if pool_count <= 0:
