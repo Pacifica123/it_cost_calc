@@ -19,6 +19,7 @@ from application.services.runtime_entity_normalization_service import normalize_
 from application.services.npv_report_service import NPVReportService
 from application.services.scoped_candidate_pool_service import CandidatePoolSnapshot, ScopedCandidatePoolService
 from application.services.solution_component_runtime_service import SolutionComponentRuntimeService
+from domain.planning.project_passport import ProjectPassport
 from domain.decision.ahp.math_utils import ahp_priority_and_consistency, build_pairwise_matrix_from_scores
 from domain.decision.criteria_importance.pipeline import run_importance_pipeline
 from application.use_cases.build_decision_report import BuildDecisionReportUseCase
@@ -305,6 +306,41 @@ class QtAppPresenter:
         self.session_store.delete_session(session_id)
         self._restore_candidate_pools()
 
+    def project_passport(self, session_id: str | None = None) -> ProjectPassport:
+        return self.session_store.project_passport(session_id)
+
+    def save_project_passport(self, session_id: str, name: str, passport: ProjectPassport) -> None:
+        self.session_store.save_project_passport(session_id, name, passport)
+
+    def project_history(self) -> list[dict[str, Any]]:
+        return self.session_store.history()
+
+    def project_events(self) -> list[dict[str, Any]]:
+        return self.session_store.project_events()
+
+    def move_project_history(self, *, redo: bool = False) -> str | None:
+        label = self.session_store.move_history(redo=redo)
+        if label is not None:
+            self._restore_candidate_pools()
+        return label
+
+    def create_checkpoint(self, label: str, session_id: str | None = None) -> str:
+        return self.session_store.create_checkpoint(label, session_id)
+
+    def list_checkpoints(self) -> list[dict[str, Any]]:
+        return self.session_store.list_checkpoints()
+
+    def restore_checkpoint(self, checkpoint_id: str) -> SessionInfo:
+        info = self.session_store.restore_checkpoint(checkpoint_id)
+        self._restore_candidate_pools()
+        return info
+
+    def backup_database(self, path: str | Path) -> Path:
+        return self.session_store.backup_database(path)
+
+    def delete_checkpoint(self, checkpoint_id: str) -> None:
+        self.session_store.delete_checkpoint(checkpoint_id)
+
     # ---- Templates and backups ---------------------------------------------
     @property
     def project_template_service(self):
@@ -400,7 +436,7 @@ class QtAppPresenter:
             if scope is not None and step is not None:
                 workflow.setdefault("steps", {})[str(scope)] = str(step)
 
-        self.session_store.mutate_active_state(apply)
+        self.session_store.mutate_active_state(apply, history_label=None)
 
     def _state_payload(
         self,
@@ -531,7 +567,7 @@ class QtAppPresenter:
             state["electricity_report"] = deepcopy(report)
             state.setdefault("derived_meta", {})["electricity"] = meta
 
-        self.session_store.mutate_active_state(persist, stale_keys=("npv",))
+        self.session_store.mutate_active_state(persist, stale_keys=("npv",), history_label="Расчёт электроэнергии")
         return deepcopy(report)
 
     def get_electricity_cost(self) -> float:
@@ -616,7 +652,7 @@ class QtAppPresenter:
             state["npv_inputs"] = deepcopy(draft)
             state.setdefault("derived_meta", {})["npv_basis"] = basis_meta
 
-        self.session_store.mutate_active_state(persist, stale_keys=("npv",))
+        self.session_store.mutate_active_state(persist, stale_keys=("npv",), history_label="Подготовка NPV")
         return basis
 
     def build_npv_report(
@@ -659,7 +695,7 @@ class QtAppPresenter:
             state["npv_report"] = deepcopy(report)
             state.setdefault("derived_meta", {})["npv"] = meta
 
-        self.session_store.mutate_active_state(persist)
+        self.session_store.mutate_active_state(persist, history_label="Расчёт NPV")
         return deepcopy(report)
 
     def get_npv_inputs(self) -> dict[str, Any]:
@@ -700,7 +736,7 @@ class QtAppPresenter:
                 state["npv_basis"] = {}
 
         stale_keys = ("npv",) if isinstance(financial_basis, Mapping) else ("npv", "npv_basis")
-        self.session_store.mutate_active_state(persist, stale_keys=stale_keys)
+        self.session_store.mutate_active_state(persist, stale_keys=stale_keys, history_label="Параметры NPV")
 
     def get_npv_report(self) -> dict[str, Any]:
         state = self.session_store.session_state()
@@ -728,7 +764,7 @@ class QtAppPresenter:
             state.setdefault(container, {})[scope] = deepcopy(dict(payload))
             state.setdefault("derived_meta", {})[artifact_key] = meta
 
-        self.session_store.mutate_active_state(persist, stale_keys=stale_keys)
+        self.session_store.mutate_active_state(persist, stale_keys=stale_keys, history_label=f"{method.upper()}: {scope}")
 
     def run_genetic_optimization(
         self,
@@ -790,7 +826,7 @@ class QtAppPresenter:
         stale = [f"ahp:{scope_key}", f"pareto:{scope_key}", f"hybrid:{scope_key}", "npv"]
         if scope_key == ANALYSIS_SCOPE_TECHNICAL:
             stale.append("electricity")
-        self.session_store.mutate_active_state(persist, stale_keys=tuple(stale))
+        self.session_store.mutate_active_state(persist, stale_keys=tuple(stale), history_label=f"ГА: {scope_key}")
         return deepcopy(result)
 
     def get_ga_result(self, scope: str) -> dict[str, Any]:
@@ -831,7 +867,7 @@ class QtAppPresenter:
                     }
                     current.setdefault("derived_meta", {})[artifact_key] = pool_meta
 
-                self.session_store.mutate_active_state(persist_legacy_pool)
+                self.session_store.mutate_active_state(persist_legacy_pool, history_label="Импорт пула кандидатов")
                 state = self.session_store.session_state()
         if not self.session_store.artifact_is_current(state, artifact_key):
             return CandidatePoolSnapshot(scope=scope_key)

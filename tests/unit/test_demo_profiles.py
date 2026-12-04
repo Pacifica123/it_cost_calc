@@ -3,8 +3,11 @@ from pathlib import Path
 from ui_qt.presenters import QtAppPresenter
 
 
-def test_qt_presenter_lists_demo_profiles():
-    presenter = QtAppPresenter(repo_root=Path(__file__).resolve().parents[2])
+def test_qt_presenter_lists_demo_profiles(tmp_path: Path):
+    presenter = QtAppPresenter(
+        repo_root=Path(__file__).resolve().parents[2],
+        runtime_entities_path=tmp_path / "runtime_entities.json",
+    )
 
     profiles = presenter.list_demo_profiles()
     profile_ids = {profile["id"] for profile in profiles}

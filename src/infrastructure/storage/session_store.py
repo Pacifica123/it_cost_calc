@@ -8,6 +8,7 @@ and one-time legacy import.
 
 from __future__ import annotations
 
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
@@ -15,10 +16,17 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import os
+import tempfile
 from typing import Any, Callable, Mapping
 from uuid import uuid4
 
-SESSION_SCHEMA_VERSION = 1
+from domain.planning.project_passport import ProjectPassport
+
+SESSION_SCHEMA_VERSION = 2
+HISTORY_LIMIT = 40
+EVENT_LIMIT = 200
+AUTO_CHECKPOINT_LIMIT = 20
 STATE_SCHEMA_VERSION = 1
 
 _DEFAULT_ELECTRICITY_PROFILE = {
@@ -68,6 +76,7 @@ def default_session_state(*, entities: Mapping[str, Any] | None = None) -> dict[
     return {
         "state_schema_version": STATE_SCHEMA_VERSION,
         "entities": deepcopy(dict(entities or {})),
+        "project_passport": asdict(ProjectPassport()),
         "workflow": {
             "active_route": "software",
             "steps": {"software": "data", "technical": "data"},
@@ -137,6 +146,30 @@ class SessionStore:
         connection.execute("PRAGMA synchronous=NORMAL")
         return connection
 
+    def backup_database(self, target: str | Path) -> Path:
+        """Consistent standalone copy of the complete SQLite store, including WAL data."""
+        target = Path(target).expanduser().resolve()
+        source = self.path.resolve()
+        if target == source or target in {Path(str(source) + suffix) for suffix in ("-wal", "-shm", "-journal")}:
+            raise ValueError("Нельзя сохранять копию поверх рабочей базы.")
+        if any(Path(str(target) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+            raise ValueError("У файла назначения есть служебные файлы SQLite; выберите другой путь.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".itcost-backup-", suffix=".sqlite3", dir=target.parent)
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            with closing(self._connect()) as original, closing(sqlite3.connect(tmp)) as copy:
+                original.backup(copy)
+                if copy.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Контроль целостности резервной копии не пройден.")
+                copy.execute("PRAGMA journal_mode=DELETE")
+            os.replace(tmp, target)
+        finally:
+            for path in (tmp, Path(str(tmp) + "-wal"), Path(str(tmp) + "-shm"), Path(str(tmp) + "-journal")):
+                path.unlink(missing_ok=True)
+        return target
+
     def _migrate_schema(self) -> None:
         with self._connect() as connection:
             connection.execute(
@@ -201,6 +234,46 @@ class SessionStore:
                 connection.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                     (1, _utc_now()),
+                )
+
+            if current == 1:
+                # Preserve a readable v1 database before the additive migration.
+                self.backup_database(self.path.with_name(f"{self.path.stem}.pre-v2-{uuid4().hex}.sqlite3"))
+            if current < 2:
+                connection.executescript(
+                    """
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS session_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                        label TEXT NOT NULL, created_at TEXT NOT NULL,
+                        before_json TEXT NOT NULL, after_json TEXT NOT NULL,
+                        before_name TEXT NOT NULL, after_name TEXT NOT NULL,
+                        input_change INTEGER NOT NULL, applied INTEGER NOT NULL DEFAULT 1
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_history_session ON session_history(session_id, id);
+                    CREATE TABLE IF NOT EXISTS session_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                        kind TEXT NOT NULL, label TEXT NOT NULL, created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_events_session ON session_events(session_id,id);
+                    CREATE TABLE IF NOT EXISTS session_checkpoints (
+                        id TEXT PRIMARY KEY, source_id TEXT NOT NULL, name TEXT NOT NULL,
+                        label TEXT NOT NULL, context_type TEXT NOT NULL, created_at TEXT NOT NULL,
+                        automatic INTEGER NOT NULL, revision INTEGER NOT NULL,
+                        input_revision INTEGER NOT NULL, state_json TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS checkpoint_exports (
+                        checkpoint_id TEXT NOT NULL REFERENCES session_checkpoints(id) ON DELETE CASCADE,
+                        kind TEXT NOT NULL, format TEXT NOT NULL, name TEXT NOT NULL,
+                        created_at TEXT NOT NULL, session_revision INTEGER NOT NULL,
+                        source_hash TEXT NOT NULL, payload BLOB NOT NULL, metadata_json TEXT NOT NULL
+                    );
+                    INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+                        VALUES (2, datetime('now'));
+                    COMMIT;
+                    """
                 )
 
     def _ensure_global_state(self) -> None:
@@ -342,6 +415,21 @@ class SessionStore:
             raise RuntimeError(f"Invalid session state for {requested}")
         return deepcopy(state)
 
+    def project_passport(self, session_id: str | None = None) -> ProjectPassport:
+        return ProjectPassport.from_mapping(self.session_state(session_id).get("project_passport", {}))
+
+    def save_project_passport(self, session_id: str, name: str, passport: ProjectPassport) -> None:
+        safe_name = str(name).strip()
+        if not safe_name:
+            raise ValueError("Название проекта не может быть пустым.")
+        payload = asdict(passport)
+
+        def apply(state):
+            state["project_passport"] = payload
+
+        self.mutate_active_state(apply, session_id=session_id, name=safe_name,
+                                 history_label="Паспорт проекта")
+
     def create_session(
         self,
         name: str,
@@ -362,6 +450,7 @@ class SessionStore:
                 "input_revision, state_json) VALUES (?, ?, ?, ?, ?, 0, 0, ?)",
                 (session_id, safe_name, str(context_type or "discussion"), now, now, _dumps(state)),
             )
+            self._record_event(connection, session_id, "lifecycle", "Создание сессии")
             if activate:
                 connection.execute(
                     "INSERT INTO meta(key, value) VALUES ('active_session_id', ?) "
@@ -387,12 +476,15 @@ class SessionStore:
         if not safe_name:
             raise ValueError("Session name cannot be empty.")
         with self._connect() as connection:
-            connection.execute(
-                "UPDATE sessions SET name = ?, updated_at = ? WHERE id = ?",
-                (safe_name, _utc_now(), session_id),
-            )
-            if connection.total_changes == 0:
-                raise KeyError(f"Unknown session: {session_id}")
+            connection.execute("BEGIN IMMEDIATE")
+            row = self._session_row(connection, session_id)
+            if row["name"] != safe_name:
+                self._record_history(connection, row, row["state_json"], safe_name,
+                                     "Переименование", False)
+                connection.execute(
+                    "UPDATE sessions SET name = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+                    (safe_name, _utc_now(), session_id),
+                )
         return next(item for item in self.list_sessions() if item.session_id == session_id)
 
     def duplicate_session(
@@ -447,6 +539,7 @@ class SessionStore:
                         export_row["metadata_json"],
                     ),
                 )
+            self._record_event(connection, new_id, "lifecycle", "Дублирование сессии")
             if activate:
                 connection.execute(
                     "INSERT INTO meta(key, value) VALUES ('active_session_id', ?) "
@@ -481,6 +574,7 @@ class SessionStore:
                 "input_revision, state_json) VALUES (?, ?, ?, ?, ?, 0, 0, ?)",
                 (session_id, safe_name, str(context_type or "discussion"), now, now, _dumps(merged)),
             )
+            self._record_event(connection, session_id, "lifecycle", "Импорт / шаблон")
             if activate:
                 connection.execute(
                     "INSERT INTO meta(key, value) VALUES ('active_session_id', ?) "
@@ -490,24 +584,176 @@ class SessionStore:
         return next(item for item in self.list_sessions() if item.session_id == session_id)
 
     def delete_session(self, session_id: str) -> None:
-        sessions = self.list_sessions()
-        if len(sessions) <= 1:
-            raise ValueError("Нельзя удалить единственную сессию.")
-        active_id = self.active_session_id()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            row = self._session_row(connection, session_id)
+            if connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] <= 1:
+                raise ValueError("Нельзя удалить единственную сессию.")
+            active_id = self._active_id(connection)
+            self._checkpoint(connection, row, "Перед удалением сессии", automatic=True)
             connection.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-            if connection.total_changes == 0:
-                raise KeyError(f"Unknown session: {session_id}")
             if session_id == active_id:
                 replacement = connection.execute(
                     "SELECT id FROM sessions ORDER BY updated_at DESC, created_at DESC LIMIT 1"
                 ).fetchone()
                 connection.execute(
-                    "INSERT INTO meta(key, value) VALUES ('active_session_id', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (str(replacement[0]),),
+                    "UPDATE meta SET value = ? WHERE key = 'active_session_id'", (replacement[0],)
                 )
+
+    @staticmethod
+    def _active_id(connection: sqlite3.Connection) -> str:
+        row = connection.execute("SELECT value FROM meta WHERE key = 'active_session_id'").fetchone()
+        return str(row[0]) if row else ""
+
+    @staticmethod
+    def _session_row(connection: sqlite3.Connection, session_id: str) -> sqlite3.Row:
+        row = connection.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown session: {session_id}")
+        return row
+
+    @staticmethod
+    def _record_event(connection, sid: str, kind: str, label: str) -> None:
+        connection.execute(
+            "INSERT INTO session_events(session_id,kind,label,created_at) VALUES (?,?,?,?)",
+            (sid, kind, label, _utc_now()),
+        )
+        connection.execute(
+            "DELETE FROM session_events WHERE session_id=? AND id NOT IN "
+            "(SELECT id FROM session_events WHERE session_id=? ORDER BY id DESC LIMIT ?)",
+            (sid, sid, EVENT_LIMIT),
+        )
+
+    def project_events(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            sid = session_id or self._active_id(connection)
+            rows = connection.execute(
+                "SELECT id,kind,label,created_at FROM session_events WHERE session_id=? ORDER BY id DESC", (sid,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def _record_history(connection, row, after_json, after_name, label, input_change):
+        sid = row["id"]
+        SessionStore._record_event(connection, sid, "edit", label)
+        # A new edit starts a new linear branch; old redo steps are not replayable.
+        connection.execute("DELETE FROM session_history WHERE session_id = ? AND applied = 0", (sid,))
+        connection.execute(
+            "INSERT INTO session_history(session_id,label,created_at,before_json,after_json,"
+            "before_name,after_name,input_change) VALUES (?,?,?,?,?,?,?,?)",
+            (sid, label, _utc_now(), row["state_json"], after_json, row["name"], after_name, int(input_change)),
+        )
+        connection.execute(
+            "DELETE FROM session_history WHERE session_id = ? AND id NOT IN "
+            "(SELECT id FROM session_history WHERE session_id = ? ORDER BY id DESC LIMIT ?)",
+            (sid, sid, HISTORY_LIMIT),
+        )
+
+    def history(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            sid = session_id or self._active_id(connection)
+            rows = connection.execute(
+                "SELECT id,label,created_at,applied FROM session_history WHERE session_id = ? ORDER BY id DESC", (sid,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def move_history(self, *, redo: bool = False) -> str | None:
+        """Undo/redo a committed state change, not navigation or immutable exports."""
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            sid = self._active_id(connection)
+            row = self._session_row(connection, sid)
+            order = "ASC" if redo else "DESC"
+            entry = connection.execute(
+                f"SELECT * FROM session_history WHERE session_id = ? AND applied = ? ORDER BY id {order} LIMIT 1",
+                (sid, 0 if redo else 1),
+            ).fetchone()
+            if entry is None:
+                return None
+            prefix = "after" if redo else "before"
+            current = _loads(row["state_json"])
+            restored = _loads(entry[f"{prefix}_json"])
+            # Navigation is independent of historical edits.
+            if "workflow" in current:
+                restored["workflow"] = current["workflow"]
+            input_change = bool(entry["input_change"]) or restored.get("entities") != current.get("entities")
+            connection.execute(
+                "UPDATE sessions SET name=?,state_json=?,revision=revision+1,"
+                "input_revision=input_revision+?,updated_at=? WHERE id=?",
+                (entry[f"{prefix}_name"], _dumps(restored), int(input_change), _utc_now(), sid),
+            )
+            connection.execute("UPDATE session_history SET applied=? WHERE id=?", (int(redo), entry["id"]))
+            self._record_event(connection, sid, "redo" if redo else "undo", str(entry["label"]))
+            return str(entry["label"])
+
+    @staticmethod
+    def _checkpoint(connection, row, label: str, *, automatic: bool) -> str:
+        cid = uuid4().hex
+        connection.execute(
+            "INSERT INTO session_checkpoints(id,source_id,name,label,context_type,created_at,automatic,"
+            "revision,input_revision,state_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (cid, row["id"], row["name"], label, row["context_type"], _utc_now(), int(automatic),
+             row["revision"], row["input_revision"], row["state_json"]),
+        )
+        connection.execute(
+            "INSERT INTO checkpoint_exports(checkpoint_id,kind,format,name,created_at,session_revision,source_hash,payload,metadata_json) "
+            "SELECT ?,kind,format,name,created_at,session_revision,source_hash,payload,metadata_json "
+            "FROM export_artifacts WHERE session_id=?", (cid, row["id"]),
+        )
+        SessionStore._record_event(connection, row["id"], "checkpoint", label)
+        if automatic:
+            connection.execute(
+                "DELETE FROM session_checkpoints WHERE automatic=1 AND id NOT IN "
+                "(SELECT id FROM session_checkpoints WHERE automatic=1 ORDER BY rowid DESC LIMIT ?)",
+                (AUTO_CHECKPOINT_LIMIT,),
+            )
+        return cid
+
+    def create_checkpoint(self, label: str, session_id: str | None = None) -> str:
+        label = str(label).strip()
+        if not label:
+            raise ValueError("Введите название снимка.")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = self._session_row(connection, session_id or self._active_id(connection))
+            return self._checkpoint(connection, row, label, automatic=False)
+
+    def list_checkpoints(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id,source_id,name,label,created_at,automatic,revision FROM session_checkpoints ORDER BY rowid DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_checkpoint(self, checkpoint_id: str) -> None:
+        with self._connect() as connection:
+            cursor = connection.execute("DELETE FROM session_checkpoints WHERE id=?", (checkpoint_id,))
+            if not cursor.rowcount:
+                raise KeyError(checkpoint_id)
+
+    def restore_checkpoint(self, checkpoint_id: str) -> SessionInfo:
+        """Restore as an independent session, preserving old export bytes and revisions."""
+        new_id = uuid4().hex
+        now = _utc_now()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT * FROM session_checkpoints WHERE id=?", (checkpoint_id,)).fetchone()
+            if row is None:
+                raise KeyError(checkpoint_id)
+            connection.execute(
+                "INSERT INTO sessions(id,name,context_type,created_at,updated_at,revision,input_revision,state_json) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (new_id, f"{row['name']} — восстановлена", row["context_type"], now, now,
+                 row["revision"], row["input_revision"], row["state_json"]),
+            )
+            connection.execute(
+                "INSERT INTO export_artifacts(id,session_id,kind,format,name,created_at,session_revision,source_hash,payload,metadata_json) "
+                "SELECT lower(hex(randomblob(16))),?,kind,format,name,created_at,session_revision,source_hash,payload,metadata_json "
+                "FROM checkpoint_exports WHERE checkpoint_id=?", (new_id, checkpoint_id),
+            )
+            self._record_event(connection, new_id, "lifecycle", f"Восстановление: {row['label']}")
+            connection.execute("UPDATE meta SET value=? WHERE key='active_session_id'", (new_id,))
+        return self.active_session()
 
     def mutate_active_state(
         self,
@@ -515,29 +761,33 @@ class SessionStore:
         *,
         input_change: bool = False,
         stale_keys: tuple[str, ...] = (),
+        history_label: str | None = "Изменение состояния",
+        checkpoint_label: str | None = None,
+        session_id: str | None = None,
+        name: str | None = None,
     ) -> Any:
-        session_id = self.active_session_id()
-        now = _utc_now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT revision, input_revision, state_json FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                raise RuntimeError("Active session is missing.")
-            state = _loads(str(row["state_json"]))
+            session_id = session_id or self._active_id(connection)
+            row = self._session_row(connection, session_id)
+            state = _loads(row["state_json"])
             result = mutator(state)
-            new_revision = int(row["revision"]) + 1
-            new_input_revision = int(row["input_revision"]) + (1 if input_change else 0)
+            after_name = row["name"] if name is None else name
+            # A no-op is not an edit and must not invalidate calculations or the redo branch.
+            if _dumps(state) == row["state_json"] and after_name == row["name"]:
+                return deepcopy(result)
             if input_change:
                 self._mark_stale_in_state(state, tuple(state.get("derived_meta", {}).keys()))
             elif stale_keys:
                 self._mark_stale_in_state(state, stale_keys)
+            after_json = _dumps(state)
+            if checkpoint_label:
+                self._checkpoint(connection, row, checkpoint_label, automatic=True)
+            if history_label:
+                self._record_history(connection, row, after_json, after_name, history_label, input_change)
             connection.execute(
-                "UPDATE sessions SET revision = ?, input_revision = ?, state_json = ?, updated_at = ? "
-                "WHERE id = ?",
-                (new_revision, new_input_revision, _dumps(state), now, session_id),
+                "UPDATE sessions SET revision=revision+1,input_revision=input_revision+?,state_json=?,name=?,updated_at=? WHERE id=?",
+                (int(input_change), after_json, after_name, _utc_now(), session_id),
             )
         return deepcopy(result)
 
@@ -596,7 +846,8 @@ class SessionStore:
         def apply(state: dict[str, Any]) -> None:
             state["entities"] = deepcopy(entities)
 
-        self.mutate_active_state(apply, input_change=True)
+        self.mutate_active_state(apply, input_change=True, history_label="Синхронизация с общими данными",
+                                 checkpoint_label="Перед синхронизацией")
 
     def record_export(
         self,
@@ -629,6 +880,7 @@ class SessionStore:
                     _dumps(dict(metadata or {})),
                 ),
             )
+            self._record_event(connection, session.session_id, "export", str(name))
         return ExportArtifact(
             artifact_id=artifact_id,
             session_id=session.session_id,
@@ -715,7 +967,7 @@ class SessionEntityRepository:
             state.setdefault("entities", {}).setdefault(str(entity_name), []).append(row)
             return row
 
-        return self.store.mutate_active_state(apply, input_change=True)
+        return self.store.mutate_active_state(apply, input_change=True, history_label=f"Добавление: {entity_name}")
 
     def update(self, entity_name: str, index: int, data: Any) -> dict[str, Any]:
         row = deepcopy(_loads(_dumps(data)))
@@ -724,13 +976,13 @@ class SessionEntityRepository:
             state.setdefault("entities", {}).setdefault(str(entity_name), [])[index] = row
             return row
 
-        return self.store.mutate_active_state(apply, input_change=True)
+        return self.store.mutate_active_state(apply, input_change=True, history_label=f"Изменение: {entity_name}")
 
     def delete(self, entity_name: str, index: int) -> dict[str, Any]:
         def apply(state: dict[str, Any]) -> dict[str, Any]:
             return state.setdefault("entities", {}).setdefault(str(entity_name), []).pop(index)
 
-        return self.store.mutate_active_state(apply, input_change=True)
+        return self.store.mutate_active_state(apply, input_change=True, history_label=f"Удаление: {entity_name}")
 
     def replace_all(self, entities: dict[str, list[dict[str, Any]]]) -> None:
         snapshot = deepcopy(entities)
@@ -738,7 +990,8 @@ class SessionEntityRepository:
         def apply(state: dict[str, Any]) -> None:
             state["entities"] = snapshot
 
-        self.store.mutate_active_state(apply, input_change=True)
+        self.store.mutate_active_state(apply, input_change=True, history_label="Замена набора данных",
+                                       checkpoint_label="Перед заменой данных")
 
     def clear(self) -> None:
         self.replace_all({})

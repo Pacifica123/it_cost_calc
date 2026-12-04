@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMainWindow
 
 from ui_qt.design import ThemeManager
 from ui_qt.dialogs import SessionDialog
+from ui_qt.dialogs.project_state_dialogs import ProjectHistoryDialog
 from ui_qt.navigation import DEFAULT_ROOT_ROUTE_ID, ROOT_ROUTES, require_root_route
 from ui_qt.navigation.root_menu import RootMenu
 from ui_qt.presenters import QtAppPresenter, QtSettingsPresenter, QtUiSettings
@@ -90,6 +91,9 @@ class QtMainWindow(QMainWindow):
             lambda: self._load_demo_profile("puaz_dashboard_control"),
         )
         self.action_bar.add_secondary_action("Сессии", self.open_sessions)
+        self.action_bar.add_secondary_action("История проекта", self.open_project_history)
+        self.action_bar.add_secondary_action("Отменить (Ctrl+Alt+Z)", lambda: self._move_project_history(False))
+        self.action_bar.add_secondary_action("Повторить (Ctrl+Alt+Y)", lambda: self._move_project_history(True))
         self.action_bar.add_secondary_action("Настройки", self.open_settings)
         self.action_bar.add_secondary_action("Светлая", lambda: self._apply_theme("light"))
         self.action_bar.add_secondary_action("Тёмная", lambda: self._apply_theme("dark"))
@@ -155,10 +159,28 @@ class QtMainWindow(QMainWindow):
         self.status_strip.set_message(f"Раздел: {route.label}")
         self._sync_session_identity()
 
-    def open_sessions(self) -> None:
-        dialog = SessionDialog(self.presenter, self)
-        dialog.exec()
-        self._sync_session_identity()
+    def _flush_pending_edit(self) -> None:
+        # Commit delayed input before a context switch or Undo; a timer from a
+        # previous session must never write to the newly active session.
+        current = self.screen_stack.currentWidget()
+        if hasattr(current, "flush_pending_edit"):
+            current.flush_pending_edit()
+
+    def _reload_session_view(self) -> None:
+        # Rebuild session-owned screen projections (including nested presenters).
+        # Catalog staging and UI settings are global and remain untouched.
+        for key in list(self._screen_indexes):
+            if key in ("catalog", "__settings__"):
+                continue
+            removed_index = self._screen_indexes[key]
+            widget = self.screen_stack.widget(removed_index)
+            self.screen_stack.removeWidget(widget)
+            widget.deleteLater()
+            self._screen_indexes.pop(key)
+            for other, index in list(self._screen_indexes.items()):
+                # QStackedWidget shifts indices on removal.
+                if index > removed_index:
+                    self._screen_indexes[other] = index - 1
         workflow = self.presenter.get_workflow_position()
         route_id = str(workflow.get("active_route") or self._last_root_route_id)
         try:
@@ -166,10 +188,46 @@ class QtMainWindow(QMainWindow):
         except (KeyError, ValueError):
             route_id = self._last_root_route_id
         self.open_root_route(route_id)
-        current = self.screen_stack.currentWidget()
-        if hasattr(current, "refresh_data"):
-            current.refresh_data()
-        self.status_strip.set_message(f"Сессия: {self.presenter.active_session().name}")
+        self._sync_session_identity()
+
+    def open_sessions(self) -> None:
+        self._flush_pending_edit()
+        before = self.presenter.active_session()
+        SessionDialog(self.presenter, self).exec()
+        after = self.presenter.active_session()
+        if (before.session_id, before.revision) != (after.session_id, after.revision):
+            self._reload_session_view()
+        else:
+            self._sync_session_identity()
+        self.status_strip.set_message(f"Сессия: {after.name}")
+
+    def open_project_history(self) -> None:
+        self._flush_pending_edit()
+        before = self.presenter.active_session().revision
+        ProjectHistoryDialog(self.presenter, self).exec()
+        if self.presenter.active_session().revision != before:
+            self._reload_session_view()
+
+    def _move_project_history(self, redo: bool) -> None:
+        try:
+            self._flush_pending_edit()
+            label = self.presenter.move_project_history(redo=redo)
+            if label is not None:
+                self._reload_session_view()
+            self.status_strip.set_message(label or "Нет изменений для отмены/повтора")
+        except Exception as exc:
+            self.status_strip.set_message("Ошибка истории")
+            self.status_strip.setToolTip(str(exc))
+
+    def closeEvent(self, event) -> None:
+        try:
+            self._flush_pending_edit()
+        except Exception as exc:
+            self.status_strip.set_message("Ошибка сохранения")
+            self.status_strip.setToolTip(str(exc))
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def _sync_session_identity(self) -> None:
         session = self.presenter.active_session()
@@ -184,6 +242,7 @@ class QtMainWindow(QMainWindow):
         self.status_strip.set_message("Настройки")
 
     def _open_screen(self, screen_id: str) -> None:
+        self._flush_pending_edit()
         if screen_id not in self._screen_indexes:
             factory = self._screen_factories.get(screen_id, self._create_settings_screen)
             widget = factory()
@@ -213,6 +272,7 @@ class QtMainWindow(QMainWindow):
 
     def _load_demo_profile(self, profile_id: str) -> None:
         try:
+            self._flush_pending_edit()
             profiles = {
                 str(profile.get("id")): profile
                 for profile in self.presenter.list_demo_profiles()
@@ -270,6 +330,8 @@ class QtMainWindow(QMainWindow):
     def _install_shortcuts(self) -> None:
         shortcuts: tuple[tuple[str, Callable[[], None]], ...] = (
             ("Ctrl+L", self._load_demo_dataset),
+            ("Ctrl+Alt+Z", lambda: self._move_project_history(False)),
+            ("Ctrl+Alt+Y", lambda: self._move_project_history(True)),
             ("Ctrl+Return", self._trigger_primary_action),
             ("Alt+Right", self._next_workflow_step),
             ("Alt+Left", self._previous_workflow_step),

@@ -28,4 +28,14 @@ def save_extra(app: QtAppPresenter, key: str, payload: Mapping[str, Any]) -> Non
     def persist(state: dict[str, Any]) -> None:
         state[key] = data
 
-    app.session_store.mutate_active_state(persist)
+    app.session_store.mutate_active_state(persist, history_label=f"Параметры: {key}")
+
+
+def save_extras(app: QtAppPresenter, payloads: Mapping[str, Mapping[str, Any]], *, label: str) -> None:
+    """Commit a group of planning settings as a single undoable operation."""
+    data = deepcopy({key: dict(payload) for key, payload in payloads.items()})
+
+    def persist(state: dict[str, Any]) -> None:
+        state.update(data)
+
+    app.session_store.mutate_active_state(persist, history_label=label)

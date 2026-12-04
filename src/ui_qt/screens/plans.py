@@ -13,6 +13,7 @@ from ui_qt.presenters.rooms_presenter import ROOM_COLUMNS, RoomsPresenter, Rooms
 from ui_qt.presenters.licenses_presenter import LicenseSettings, LicensesPresenter, parse_date, ru_date
 from ui_qt.presenters.financing_presenter import FINANCING_FIELDS, FinancingPresenter, FinancingSettings
 from ui_qt.presenters.planning_presenter import PlanningInput, PlanningPresenter
+from ui_qt.presenters.session_extras import save_extras
 from ui_qt.widgets import CompactLabel, InfoHint
 from ui_qt.widgets.analysis_chart import AnalysisChart
 
@@ -429,6 +430,8 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
     def _apply_implementation_settings(self, settings: ImplementationSettings) -> None:
         self.implementation_start_input.setText(ru_date(settings.start))
         self._saved_durations = dict(settings.durations)
+        for key, line in self.duration_inputs.items():
+            line.setText(str(settings.durations.get(key, "")))
         for key, value in settings.shifts.items():
             if key in self.shift_inputs:
                 self.shift_inputs[key].setText(f"{value:g}")
@@ -456,12 +459,10 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
             self.durations_grid.addWidget(CompactLabel(task.title, self), row, column * 2)
             self.durations_grid.addWidget(line, row, column * 2 + 1)
 
-    def _sync_implementation(self, values: PlanningInput, save: bool) -> None:
+    def _sync_implementation(self, values: PlanningInput) -> ImplementationSettings:
         settings = self.read_implementation_settings()
         if not self.duration_inputs and getattr(self, "_saved_durations", None):
             settings = ImplementationSettings(settings.start, dict(self._saved_durations), settings.shifts, settings.budget)
-        if save:
-            self.implementation_presenter.save_settings(settings)
         view = self.implementation_presenter.build(self.presenter.components, values, settings)
         self.last_implementation = view
         self._sync_duration_inputs(view)
@@ -481,6 +482,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         self.risk_matrix_chart.show_matrix(self.implementation_presenter.matrix(view), "Матрица рисков")
         self.scenario_model.replace_rows(self.implementation_presenter.scenario_rows(view))
         self.scenario_note.setText(self.implementation_presenter.scenario_text(view))
+        return settings
 
     def _build_rooms_tab(self) -> QWidget:  # type: ignore[valid-type]
         page, layout = self._tab_page()
@@ -616,11 +618,9 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         self.ups_workstations_check.blockSignals(False)
         self.rooms_tariff_input.setText(f"{settings.tariff_per_kwh:g}")
 
-    def _sync_rooms(self, save: bool) -> None:
+    def _sync_rooms(self) -> RoomsSettings:
         base = self.read_rooms_settings()
         settings = RoomsSettings(tuple(self.read_rooms()), base.ups_minutes, base.ups_for_workstations, base.tariff_per_kwh, self._rooms_custom)
-        if save:
-            self.rooms_presenter.save_settings(settings)
         result = self.rooms_presenter.build(settings)
         self.last_rooms = result
         self.room_result_model.replace_rows(self.rooms_presenter.room_rows(result))
@@ -630,16 +630,15 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
             self.rooms_chart.show_stacked_bars(list(result.by_group), [("Сумма", list(result.by_group.values()))], "Инфраструктура помещений по разделам")
         else:
             self.rooms_chart.show_empty("Нет помещений")
+        return settings
 
     def read_license_settings(self) -> LicenseSettings:
         start = parse_date(self.license_start_input.text())
         payload = {"start": start.isoformat() if start else "", "remind_days": self.license_remind_input.text() or 14}
         return LicenseSettings.from_mapping(payload)
 
-    def _sync_licenses(self, values: PlanningInput, save: bool) -> None:
+    def _sync_licenses(self, values: PlanningInput) -> LicenseSettings:
         settings = self.read_license_settings()
-        if save:
-            self.licenses_presenter.save_settings(settings)
         view = self.licenses_presenter.build(self.presenter.components, values, settings)
         self.last_licenses = view
         self.license_model.replace_rows(self.licenses_presenter.source_rows(view))
@@ -655,6 +654,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
             )
         else:
             self.license_chart.show_empty("Нет платежей")
+        return settings
 
     def export_ics(self) -> None:
         view = getattr(self, "last_licenses", None)
@@ -684,10 +684,8 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
             if key in self.financing_inputs:
                 self.financing_inputs[key].setText(f"{value:g}" if isinstance(value, float) else str(value))
 
-    def _sync_financing(self, values: PlanningInput, save: bool) -> None:
+    def _sync_financing(self, values: PlanningInput) -> FinancingSettings:
         settings = self.read_financing_settings()
-        if save:
-            self.financing_presenter.save_settings(settings)
         view = self.financing_presenter.build(self.presenter.components, values, settings)
         self.last_financing = view
         self.lease_model.replace_rows(self.financing_presenter.lease_rows(view))
@@ -710,6 +708,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
             "Локально или облако: накопленно",
             x_label="Год",
         )
+        return settings
 
     def _build_actions(self) -> QHBoxLayout:  # type: ignore[valid-type]
         row = QHBoxLayout()
@@ -720,7 +719,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         row.addStretch(1)
         self.calculate_button = QPushButton("Рассчитать", self)
         self.calculate_button.setProperty("role", "primary")
-        self.calculate_button.clicked.connect(self.calculate)
+        self.calculate_button.clicked.connect(lambda _checked=False: self.calculate())
         row.addWidget(self.calculate_button, 0)
         return row
 
@@ -746,7 +745,14 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         ]:
             line.textEdited.connect(lambda _text: self._recalc_timer.start())
 
+    def flush_pending_edit(self) -> None:
+        if hasattr(self, "_recalc_timer") and self._recalc_timer.isActive():
+            self._recalc_timer.stop()
+            self.calculate()
+
     def refresh_data(self) -> None:
+        if hasattr(self, "_recalc_timer"):
+            self._recalc_timer.stop()
         values = self.presenter.saved_input()
         self.presenter.components = self.presenter.selected_components()
         if values.one_time == 0 and values.opex_annual == 0 and values.electricity_annual == 0:
@@ -782,15 +788,23 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
 
     def calculate(self, save: bool = True) -> None:
         values = self.read_input()
-        if save:
-            self.presenter.save_input(values)
+        if hasattr(self, "_recalc_timer"):
+            self._recalc_timer.stop()
         self._sync_tco(values)
         self._sync_amortization(values)
         self._sync_replacement(values)
-        self._sync_financing(values, save)
-        self._sync_licenses(values, save)
-        self._sync_implementation(values, save)
-        self._sync_rooms(save)
+        financing = self._sync_financing(values)
+        licenses = self._sync_licenses(values)
+        implementation = self._sync_implementation(values)
+        rooms = self._sync_rooms()
+        if save:
+            save_extras(self.presenter.app_presenter, {
+                "plans_settings": asdict(values),
+                "financing_settings": asdict(financing),
+                "licenses_settings": licenses.to_mapping(),
+                "implementation_settings": implementation.to_mapping(),
+                "rooms_settings": rooms.to_mapping(),
+            }, label="Параметры планирования")
         self._sync_extra_tabs(values)
         self.status_label.setText("Рассчитано" if values.one_time or values.opex_annual or values.electricity_annual else "Нет данных")
 

@@ -65,7 +65,8 @@ flowchart LR
 | Регрессионные инварианты demo | `data/fixtures/regression/demo_control_invariants.json` | разработчик | `scripts/run_demo_control_scenario.py --check-only` |
 | C9 fixture редактора компонентов | `data/fixtures/solution_component_c9_demo_dataset.json` | разработчик | `scripts/run_solution_component_c9_demo.py`, защитные материалы |
 | C9 инварианты редактора | `data/fixtures/regression/solution_component_c9_invariants.json` | разработчик | `scripts/run_solution_component_c9_demo.py` |
-| Runtime/Session state | `data/generated/runtime.sqlite3` | приложение | GUI, сервисы, расчёты, история экспорта |
+| Runtime/Session state | `data/generated/runtime.sqlite3` | приложение | GUI, сервисы, расчёты, паспорт, история и снимки |
+| Полная резервная копия SQLite | выбранный пользователем `.sqlite3` (при миграции — `runtime.pre-v2-*.sqlite3`) | приложение | восстановление базы |
 | CSV-отчёт | `data/generated/` или пользовательский путь | сценарий экспорта | пользователь |
 | Каталог оборудования | `data/generated/catalog/equipment_catalog.json` | `tools/catalog_parser` | основное приложение, тесты |
 | Staging каталога | `data/generated/catalog/catalog_staging.json` | экран «Каталог» | пользователь, импорт ТО |

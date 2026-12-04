@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui_qt.presenters.app_presenter import QtAppPresenter
+from ui_qt.dialogs.project_state_dialogs import PassportDialog, ProjectHistoryDialog, CheckpointsDialog
 
 
 class SessionDialog(QDialog):
@@ -61,7 +62,7 @@ class SessionDialog(QDialog):
         extra_actions = (
             ("Из шаблона…", self._from_template, "Новая сессия из типового набора альтернатив."),
             ("Сохранить как шаблон…", self._save_template, "Данные активной сессии станут шаблоном для новых проектов."),
-            ("Экспорт…", self._export_selected, "Резервная копия выбранной сессии в файл .json."),
+            ("Экспорт…", self._export_selected, "Переносимое состояние выбранной сессии в файл .json (без истории и экспортных BLOB)."),
             ("Экспорт всех…", self._export_all, "Все сессии одним архивом .zip."),
             ("Импорт…", self._import, "Восстановить сессии из .json или .zip как новые."),
         )
@@ -72,6 +73,15 @@ class SessionDialog(QDialog):
             extra.addWidget(button)
         extra.addStretch(1)
         layout.addLayout(extra)
+
+        state_row = QHBoxLayout()
+        for text, callback in (("Паспорт…", self._passport), ("История…", self._history),
+                               ("Снимки…", self._checkpoints)):
+            button = QPushButton(text, self)
+            button.clicked.connect(callback)
+            state_row.addWidget(button)
+        state_row.addStretch(1)
+        layout.addLayout(state_row)
 
         self.message_label = QLabel("", self)
         self.message_label.setWordWrap(True)
@@ -111,6 +121,17 @@ class SessionDialog(QDialog):
             return None
         value = item.data(Qt.ItemDataRole.UserRole)
         return str(value) if value else None
+
+    def _passport(self) -> None:
+        sid = self._selected_id() or self.presenter.active_session().session_id
+        self._run(lambda: PassportDialog(self.presenter, sid, self).exec())
+
+    def _history(self) -> None:
+        self._run(lambda: ProjectHistoryDialog(self.presenter, self).exec())
+
+    def _checkpoints(self) -> None:
+        sid = self._selected_id() or self.presenter.active_session().session_id
+        self._run(lambda: CheckpointsDialog(self.presenter, sid, self).exec())
 
     def _create(self) -> None:
         name, ok = QInputDialog.getText(self, "Новая сессия", "Название:")
@@ -178,7 +199,7 @@ class SessionDialog(QDialog):
         answer = QMessageBox.question(
             self,
             "Удалить сессию",
-            f"Удалить «{current.name}» вместе с её снимком и историей экспорта?",
+            f"Удалить «{current.name}» вместе с историей изменений? Будет создан автоматический контрольный снимок.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

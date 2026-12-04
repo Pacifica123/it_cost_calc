@@ -217,6 +217,7 @@ class EnergyScreen(QWidget):  # type: ignore[misc,valid-type]
         return box
 
     def refresh_data(self) -> None:
+        self.presenter = EnergyPresenter(self.presenter.app_presenter)
         profile = self.presenter.profile
         self.hours_input.setValue(profile.hours_per_day)
         self.days_input.setValue(profile.working_days)

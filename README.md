@@ -28,6 +28,7 @@
 9. Сформировать DecisionReport в JSON, Markdown и CSV-срезе альтернатив.
 10. При необходимости загрузить демонстрационный набор данных вручную.
 11. Обновить каталог оборудования через отдельный CLI-инструмент.
+12. Управлять паспортом, историей, отменой/повтором и контрольными снимками сессий; сохранять полную резервную копию SQLite.
 
 ## Быстрый запуск
 
@@ -134,6 +135,7 @@ bash scripts/build_linux_appimage.sh
 - TCO-модель и связь CAPEX/OPEX/электроэнергии с NPV: `docs/architecture/tco_npv_bridge.md`
 - единый итоговый отчёт выбора DecisionReport: `docs/architecture/decision_report.md`
 - редактор компонентов: `docs/architecture/solution_component_contract.md`
+- паспорт, история и резервирование: `docs/architecture/session_persistence.md`
 - актуальные границы продукта и совместимость старых данных: `docs/architecture/product_boundary.md`
 - подробное описание модулей: `docs/architecture/modules.md`
 - продуктовая идея: `docs/product/vision.md`

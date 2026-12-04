@@ -503,7 +503,17 @@ class NpvScreen(QWidget):  # type: ignore[misc,valid-type]
         self._sync_detail_state()
         self._sync_chart()
 
+    def flush_pending_edit(self) -> None:
+        if hasattr(self, "_recalc_timer") and self._recalc_timer.isActive():
+            self._recalc_timer.stop()
+            self._run_auto_recalculation()
+
     def refresh_data(self) -> None:
+        if hasattr(self, "_recalc_timer"):
+            self._recalc_timer.stop()
+        self._regenerate_flows_on_recalc = False
+        self.basis_model.replace_rows([])
+        self.cash_flow_model.replace_rows([])
         self.presenter = NpvPresenter(self.presenter.app_presenter)
         self._load_defaults()
         self._restore_saved_state()
@@ -547,6 +557,8 @@ class NpvScreen(QWidget):  # type: ignore[misc,valid-type]
         )
 
     def calculate(self) -> None:
+        if hasattr(self, "_recalc_timer"):
+            self._recalc_timer.stop()
         try:
             values = self._read_input()
             self.cash_flows_input.setText(format_cash_flows(values.cash_flows))
