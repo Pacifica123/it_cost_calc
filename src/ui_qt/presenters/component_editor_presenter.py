@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from math import isfinite
 import re
 from copy import deepcopy
 from dataclasses import dataclass
@@ -278,8 +279,9 @@ def build_solution_component_payload(
         if str(value).strip() != ""
     }
     quantity = _number_from_value(form_values.get("quantity"), default=1.0, label="Количество")
-    if quantity:
-        metrics.setdefault("quantity", quantity)
+    if quantity <= 0:
+        raise ValueError("Количество: требуется положительное число")
+    metrics.setdefault("quantity", quantity)
 
     assumptions_source = form_values.get("cost_assumptions", [])
     if isinstance(assumptions_source, str):
@@ -373,9 +375,12 @@ def _number_from_value(value: Any, *, default: float = 0.0, label: str = "Чис
         return float(default)
     raw = str(value).replace(" ", "").replace(",", ".").strip()
     try:
-        return float(raw)
+        number = float(raw)
     except ValueError as exc:
         raise ValueError(f"{label}: нужно число") from exc
+    if not isfinite(number) or number < 0:
+        raise ValueError(f"{label}: требуется конечное неотрицательное число")
+    return number
 
 
 def _number_or_text(value: Any) -> Any:
@@ -385,9 +390,12 @@ def _number_or_text(value: Any) -> Any:
     if raw == "":
         return ""
     try:
-        return float(raw.replace(" ", "").replace(",", "."))
+        number = float(raw.replace(" ", "").replace(",", "."))
     except ValueError:
         return raw
+    if not isfinite(number):
+        raise ValueError("Метрика: требуется конечное число")
+    return number
 
 
 def _format_number(value: Any) -> str:

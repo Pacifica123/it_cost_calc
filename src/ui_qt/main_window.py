@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QMainWindow
 from ui_qt.design import ThemeManager
 from ui_qt.dialogs import SessionDialog
 from ui_qt.dialogs.project_state_dialogs import ProjectHistoryDialog
+from ui_qt.dialogs.project_csv_dialog import ProjectCsvDialog
 from ui_qt.navigation import DEFAULT_ROOT_ROUTE_ID, ROOT_ROUTES, require_root_route
 from ui_qt.navigation.root_menu import RootMenu
 from ui_qt.presenters import QtAppPresenter, QtSettingsPresenter, QtUiSettings
@@ -91,6 +92,7 @@ class QtMainWindow(QMainWindow):
             lambda: self._load_demo_profile("puaz_dashboard_control"),
         )
         self.action_bar.add_secondary_action("Сессии", self.open_sessions)
+        self.action_bar.add_secondary_action("CAPEX/OPEX из CSV…", self.open_project_csv)
         self.action_bar.add_secondary_action("История проекта", self.open_project_history)
         self.action_bar.add_secondary_action("Отменить (Ctrl+Alt+Z)", lambda: self._move_project_history(False))
         self.action_bar.add_secondary_action("Повторить (Ctrl+Alt+Y)", lambda: self._move_project_history(True))
@@ -200,6 +202,14 @@ class QtMainWindow(QMainWindow):
         else:
             self._sync_session_identity()
         self.status_strip.set_message(f"Сессия: {after.name}")
+
+    def open_project_csv(self) -> None:
+        self._flush_pending_edit()
+        before = self.presenter.active_session().revision
+        ProjectCsvDialog(self.presenter, self).exec()
+        if self.presenter.active_session().revision != before:
+            self._reload_session_view()
+            self.status_strip.set_message("Данные CSV сохранены")
 
     def open_project_history(self) -> None:
         self._flush_pending_edit()

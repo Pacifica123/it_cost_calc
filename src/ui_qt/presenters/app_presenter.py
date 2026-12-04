@@ -17,6 +17,7 @@ from application.services.electricity_cost_service import ElectricityCostService
 from application.services.equipment_service import EquipmentService
 from application.services.runtime_entity_normalization_service import normalize_runtime_row
 from application.services.npv_report_service import NPVReportService
+from application.services.project_csv_service import CsvPlan, prepare_csv_plan
 from application.services.scoped_candidate_pool_service import CandidatePoolSnapshot, ScopedCandidatePoolService
 from application.services.solution_component_runtime_service import SolutionComponentRuntimeService
 from domain.planning.project_passport import ProjectPassport
@@ -205,6 +206,30 @@ class QtAppPresenter:
         }
         self.equipment_service.replace_all(normalized_payload)
         self._reset_derived_results()
+
+    def preview_project_csv(self, path: str | Path, *, mode: str) -> tuple[str, CsvPlan]:
+        session_id = self.active_session().session_id
+        state = self.session_store.session_state(session_id)
+        plan = prepare_csv_plan(Path(path).read_text(encoding="utf-8-sig"), state["entities"], mode=mode)
+        return session_id, plan
+
+    def apply_project_csv(self, session_id: str, plan: CsvPlan) -> int:
+        if self.active_session().session_id != session_id:
+            raise ValueError("Активная сессия изменилась. Повторите предпросмотр.")
+        label = "Импорт CAPEX/OPEX из CSV" if plan.mode == "append" else "Обновление цен из CSV"
+
+        def apply(state: dict[str, Any]) -> None:
+            if state.get("entities") != plan.before:
+                raise ValueError("Данные изменились после предпросмотра. Повторите предпросмотр.")
+            state["entities"] = deepcopy(plan.after)
+
+        self.session_store.mutate_active_state(
+            apply, session_id=session_id, input_change=True,
+            history_label=label, checkpoint_label="Перед: " + label,
+        )
+        if plan.changed_count:
+            self._reset_derived_results()
+        return plan.changed_count
 
     def load_demo_dataset(self, path: str | Path | None = None) -> dict[str, list[dict[str, Any]]]:
         dataset = self.demo_loader.execute(path or self.paths.demo_dataset_path)
