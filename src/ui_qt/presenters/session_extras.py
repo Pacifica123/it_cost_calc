@@ -26,6 +26,8 @@ def save_extra(app: QtAppPresenter, key: str, payload: Mapping[str, Any]) -> Non
     data = deepcopy(dict(payload))
 
     def persist(state: dict[str, Any]) -> None:
+        if key == "rooms_settings":
+            _invalidate_rooms_finance(app, state, data)
         state[key] = data
 
     app.session_store.mutate_active_state(persist, history_label=f"Параметры: {key}")
@@ -36,6 +38,20 @@ def save_extras(app: QtAppPresenter, payloads: Mapping[str, Mapping[str, Any]], 
     data = deepcopy({key: dict(payload) for key, payload in payloads.items()})
 
     def persist(state: dict[str, Any]) -> None:
+        if "rooms_settings" in data:
+            _invalidate_rooms_finance(app, state, data["rooms_settings"])
         state.update(data)
 
     app.session_store.mutate_active_state(persist, history_label=label)
+
+
+def _invalidate_rooms_finance(app, state, new):
+    if not state.get("spatial_finance_review"):
+        return
+    from ui_qt.presenters.rooms_presenter import RoomsSettings
+    before = RoomsSettings.from_mapping(state.get("rooms_settings", {}))
+    after = RoomsSettings.from_mapping(new)
+    def inputs(s):
+        return s.ups_minutes, s.ups_for_workstations, s.tariff_per_kwh
+    if inputs(before) != inputs(after):
+        app.session_store._mark_stale_in_state(state, ("npv", "npv_basis"))

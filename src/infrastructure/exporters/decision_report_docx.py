@@ -91,7 +91,7 @@ def build_decision_report_docx(
         if plan.floors:
             document.page_break()
             document.heading("Графические приложения: пространственный план", 1)
-            document.paragraph("Сохранённая пространственная модель; чертежи условны. Смета помещений ещё не включена в итоговый CAPEX/TCO.")
+            document.paragraph("Сохранённая пространственная модель; чертежи условны. Учёт сметы определяется разделом подтверждённых дополнительных расходов.")
             for i, (key, drawing) in enumerate(report_drawings(plan), 1):
                 try:
                     raster = png(drawing)

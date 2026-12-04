@@ -593,7 +593,7 @@ class QtAppPresenter:
             state["electricity_report"] = deepcopy(report)
             state.setdefault("derived_meta", {})["electricity"] = meta
 
-        self.session_store.mutate_active_state(persist, stale_keys=("npv",), history_label="Расчёт электроэнергии")
+        self.session_store.mutate_active_state(persist, stale_keys=("npv", "npv_basis"), history_label="Расчёт электроэнергии")
         return deepcopy(report)
 
     def get_electricity_cost(self) -> float:
@@ -630,15 +630,56 @@ class QtAppPresenter:
     def prepare_selected_cost_summary(self) -> dict[str, Any]:
         """Build finance totals for all currently selected ПО/ТО Hybrid winners."""
 
-        candidates = [
-            candidate
-            for candidate in (
-                self.selected_hybrid_candidate(ANALYSIS_SCOPE_TECHNICAL),
-                self.selected_hybrid_candidate(ANALYSIS_SCOPE_SOFTWARE),
-            )
-            if candidate is not None
-        ]
-        return self._cost_summary_from_selected_candidates(candidates)
+        from application.services.spatial_finance_service import apply_review
+        baseline, review = self.spatial_finance_context()
+        if review is None:
+            return baseline
+        totals = apply_review(baseline, review, self.cost_aggregation_service.tco_model_service)
+        totals["financial_source"]["spatial_finance"] = {
+            key: review.get(key) for key in ("status", "token", "capex", "one_time", "energy_monthly")
+        }
+        return totals
+
+    def spatial_finance_context(self):
+        """Baseline and current reviewed increment; scoped Hybrid totals stay unchanged."""
+        from application.services.spatial_finance_service import KEY, quote, evaluate
+        from ui_qt.presenters.rooms_presenter import RoomsPresenter
+        candidates = {scope: self.selected_hybrid_candidate(scope)
+                      for scope in (ANALYSIS_SCOPE_TECHNICAL, ANALYSIS_SCOPE_SOFTWARE)}
+        baseline = self._cost_summary_from_selected_candidates([c for c in candidates.values() if c is not None])
+        rooms = RoomsPresenter(self)
+        try:
+            plan = rooms.saved_spatial_plan()
+            if plan is None:
+                return baseline, None
+            current = quote(plan, rooms.saved_settings(), candidates, baseline, self.get_electricity_profile())
+            saved = self.session_store.session_state().get(KEY)
+            return baseline, evaluate(current, saved)
+        except (ValueError, TypeError, OverflowError) as exc:
+            return baseline, {"status": "invalid", "warnings": [str(exc)], "lines": [], "can_confirm": False}
+
+    def confirm_spatial_finance(self, session_id, token, quantities, kwh):
+        from application.services.spatial_finance_service import KEY, confirmation
+        if self.active_session().session_id != session_id:
+            raise RuntimeError("Активная сессия изменилась")
+        before = self.session_store.session_state(session_id)
+        _, review = self.spatial_finance_context()
+        if not review or review.get("token") != token:
+            raise RuntimeError("Исходные данные изменились. Откройте смету заново.")
+        approved = confirmation(review, quantities, kwh)
+        def persist(state):
+            if state != before:
+                raise RuntimeError("Состояние изменилось. Откройте смету заново.")
+            state[KEY] = approved
+        self.session_store.mutate_active_state(persist, session_id=session_id,
+            stale_keys=("npv", "npv_basis"), history_label="Подтверждение расходов помещений")
+
+    def clear_spatial_finance(self, session_id):
+        from application.services.spatial_finance_service import KEY
+        if self.active_session().session_id != session_id:
+            raise RuntimeError("Активная сессия изменилась")
+        self.session_store.mutate_active_state(lambda state: state.pop(KEY, None), session_id=session_id,
+            stale_keys=("npv", "npv_basis"), history_label="Исключение расходов помещений")
 
     def prepare_npv_basis_from_current_costs(
         self,
@@ -654,6 +695,10 @@ class QtAppPresenter:
             annual_effect=annual_effect,
             discount_rate=discount_rate,
         )
+        from application.services.spatial_finance_service import COST_KEYS, digest, status_text
+        basis["cost_signature"] = digest({k: totals[k] for k in COST_KEYS})
+        if "spatial_finance" in totals and totals["spatial_finance"].get("status") != "confirmed":
+            basis.setdefault("warnings", []).append(status_text(totals["spatial_finance"]))
         financial_source = totals.get("financial_source")
         if isinstance(financial_source, Mapping):
             basis["financial_source"] = deepcopy(dict(financial_source))
@@ -689,6 +734,8 @@ class QtAppPresenter:
         cash_flows: list[float],
         financial_basis: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if not self._financial_basis_current(financial_basis):
+            raise ValueError("Финансовая основа изменилась. Загрузите текущий TCO.")
         report = self.npv_report_builder.execute(
             investment=float(investment),
             discount_rate=float(discount_rate),
@@ -734,6 +781,8 @@ class QtAppPresenter:
         if not self.session_store.artifact_is_current(state, "npv_basis"):
             return {}
         payload = state.get("npv_basis", {})
+        if not self._financial_basis_current(payload):
+            return {}
         return deepcopy(dict(payload)) if isinstance(payload, Mapping) else {}
 
     def save_npv_draft(
@@ -769,7 +818,16 @@ class QtAppPresenter:
         if not self.session_store.artifact_is_current(state, "npv"):
             return {}
         report = state.get("npv_report", {})
+        if isinstance(report, Mapping) and not self._financial_basis_current(report.get("financial_basis")):
+            return {}
         return deepcopy(dict(report)) if isinstance(report, Mapping) else {}
+
+    def _financial_basis_current(self, basis):
+        if not isinstance(basis, Mapping) or "cost_signature" not in basis:
+            return True
+        from application.services.spatial_finance_service import COST_KEYS, digest
+        totals = self.prepare_cost_summary()
+        return basis["cost_signature"] == digest({k: totals[k] for k in COST_KEYS})
 
 
     def _persist_scoped_result(
@@ -1197,7 +1255,7 @@ class QtAppPresenter:
                     "source_method": snapshot.source_method,
                 }
             )
-        stale = ["npv"]
+        stale = ["npv", "npv_basis"]
         if scope_key == ANALYSIS_SCOPE_TECHNICAL:
             stale.append("electricity")
         self._persist_scoped_result(
@@ -1437,6 +1495,9 @@ class QtAppPresenter:
                 ]
             )
 
+        if "spatial_finance" in totals:
+            from application.services.spatial_finance_service import status_text
+            lines.append("Помещения: " + status_text(totals["spatial_finance"]))
         npv_report = self.get_npv_report()
         lines.append("")
         if npv_report:
@@ -1676,8 +1737,8 @@ class QtAppPresenter:
                 room_settings.ups_for_workstations,
                 room_settings.tariff_per_kwh,
             )
-        if room_settings.rooms:
-            sections.append(("Инфраструктура помещений — количественная оценка", rooms.report_section(rooms.build(room_settings))))
+        if rooms.saved_spatial_plan() is None and room_settings.rooms:
+            sections.append(("Инфраструктура помещений — количественная оценка (вне финансовой модели)", rooms.report_section(rooms.build(room_settings))))
         return sections
 
     def open_generated_reports_folder(self) -> Path:

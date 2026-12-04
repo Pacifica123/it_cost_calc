@@ -55,7 +55,7 @@ class SpatialEngineeringDialog(QDialog):
         top.setWordWrap(True)
         layout.addWidget(top)
         note = QLabel(f'Свет и климат: {result.monthly_kwh:g} кВт·ч/мес. ({money(result.monthly_energy_cost)}/мес.). '
-                      f'Количественных помещений: {result.aggregate_rooms}. Смета не перенесена в CAPEX/TCO; см. допущения.')
+                      f'Количественных помещений: {result.aggregate_rooms}. Это полная оценка. Учёт недостающих расходов — «Планы → Помещения → Учесть расходы…».')
         note.setWordWrap(True)
         layout.addWidget(note)
         self.tabs = QTabWidget()

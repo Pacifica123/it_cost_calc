@@ -492,6 +492,14 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         spatial_button.setToolTip("Этажи, помещения, оборудование, проёмы, соединения и инженерный анализ. Подробная смета находится в редакторе.")
         spatial_button.clicked.connect(self.open_spatial_plan)
         spatial_row.addWidget(spatial_button)
+        self.spatial_finance_button = QPushButton("Учесть расходы…", page)
+        self.spatial_finance_button.setToolTip("Подтвердить только недостающие материалы, монтаж и энергию по сохранённому плану.")
+        self.spatial_finance_button.clicked.connect(self.open_spatial_finance)
+        spatial_row.addWidget(self.spatial_finance_button)
+        self.spatial_clear_button = QPushButton("Исключить", page)
+        self.spatial_clear_button.setToolTip("Исключить дополнительную смету из финансовой модели, не удаляя план.")
+        self.spatial_clear_button.clicked.connect(self.clear_spatial_finance)
+        spatial_row.addWidget(self.spatial_clear_button)
         self.spatial_note = QLabel("", page)
         self.spatial_note.setWordWrap(True)
         self.spatial_note.setObjectName("mutedText")
@@ -543,16 +551,42 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         return page
 
     def _refresh_spatial_note(self) -> None:
-        try:
-            plan = self.rooms_presenter.saved_spatial_plan()
-            text = (f"План: {len(plan.floors)} эт., {len(plan.rooms)} пом. Подробная смета — в редакторе; ниже — по количествам."
-                    if plan is not None else "План не создан. Ниже — количественная смета.")
-        except (ValueError, RuntimeError) as exc:
-            text = "Не удалось прочитать сохранённый план"
-            self.spatial_note.setToolTip(str(exc))
-        else:
-            self.spatial_note.setToolTip("В редакторе: инженерная смета, кабельный журнал, топология, климат, ИБП и проверки. В общие финансы пока не включено.")
+        from application.services.spatial_finance_service import KEY, status_text
+        from ui_qt.presenters.planning_presenter import money
+        app = self.presenter.app_presenter
+        _, review = app.spatial_finance_context()
+        review = review or {"status": "absent"}
+        self.spatial_finance_button.setEnabled(bool(review.get("can_confirm")))
+        self.spatial_clear_button.setEnabled(bool(app.session_store.session_state().get(KEY)))
+        text = status_text(review)
+        if review.get("status") == "confirmed":
+            text += f". CAPEX +{money(review['capex'])}, разово +{money(review['one_time'])}, энергия +{money(review['energy_monthly'])}/мес."
+        text += " Ниже — независимая количественная оценка. TCO: «Из выбора» включает вклад, ручной режим независим. NPV: загрузите TCO заново."
         self.spatial_note.setText(text)
+        self.spatial_note.setToolTip("\n".join(review.get("warnings", [])))
+
+    def open_spatial_finance(self):
+        from PySide6.QtWidgets import QMessageBox
+        from ui_qt.dialogs.spatial_finance_dialog import SpatialFinanceDialog
+        try:
+            self.flush_pending_edit()
+            _, review = self.presenter.app_presenter.spatial_finance_context()
+            if review and review.get("can_confirm"):
+                if SpatialFinanceDialog(self.presenter.app_presenter, review, self).exec():
+                    self.refresh_data()
+        except (ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Расходы помещений", str(exc))
+        self._refresh_spatial_note()
+
+    def clear_spatial_finance(self):
+        from PySide6.QtWidgets import QMessageBox
+        if QMessageBox.question(self, "Исключить расходы", "Убрать подтверждённый вклад помещений из финансовой модели?") != QMessageBox.StandardButton.Yes:
+            return
+        self.flush_pending_edit()
+        app = self.presenter.app_presenter
+        app.clear_spatial_finance(app.active_session().session_id)
+        self.refresh_data()
+        self._refresh_spatial_note()
 
     def open_spatial_plan(self) -> None:
         # Do not let the pending aggregate-table timer write during spatial editing.
@@ -767,6 +801,8 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         self._recalc_timer.setSingleShot(True)
         self._recalc_timer.setInterval(300)
         self._recalc_timer.timeout.connect(self.calculate)
+        for key in ("one_time", "opex_annual", "electricity_annual"):
+            self.inputs[key].textEdited.connect(self._manual_cost_edit)
         for line in [
             *self.inputs.values(),
             *self.financing_inputs.values(),
@@ -780,6 +816,9 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         ]:
             line.textEdited.connect(lambda _text: self._recalc_timer.start())
 
+    def _manual_cost_edit(self, _text):
+        self._cost_source = "manual"
+
     def flush_pending_edit(self) -> None:
         if hasattr(self, "_recalc_timer") and self._recalc_timer.isActive():
             self._recalc_timer.stop()
@@ -790,7 +829,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
             self._recalc_timer.stop()
         values = self.presenter.saved_input()
         self.presenter.components = self.presenter.selected_components()
-        if values.one_time == 0 and values.opex_annual == 0 and values.electricity_annual == 0:
+        if values.cost_source == "selection" or (values.one_time == 0 and values.opex_annual == 0 and values.electricity_annual == 0):
             values = self.presenter.load_selection(values)
         self._apply_input(values)
         self._apply_financing_settings(self.financing_presenter.saved_settings())
@@ -810,7 +849,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
             self.status_label.setText("Нет Hybrid-выбора")
 
     def read_input(self) -> PlanningInput:
-        payload = {}
+        payload = {"cost_source": getattr(self, "_cost_source", "manual")}
         for key, line in self.inputs.items():
             text = line.text().replace(" ", "").replace(",", ".")
             if text:
@@ -818,6 +857,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         return PlanningInput.from_mapping(payload)
 
     def _apply_input(self, values: PlanningInput) -> None:
+        self._cost_source = values.cost_source
         for key, value in asdict(values).items():
             if key in self.inputs:
                 self.inputs[key].setText(f"{value:g}" if isinstance(value, float) else str(value))
@@ -826,6 +866,9 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         values = self.read_input()
         if hasattr(self, "_recalc_timer"):
             self._recalc_timer.stop()
+        if values.cost_source == "selection":
+            values = self.presenter.load_selection(values)
+            self._apply_input(values)
         self._sync_tco(values)
         self._sync_amortization(values)
         self._sync_replacement(values)
@@ -841,7 +884,16 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
                 "implementation_settings": implementation.to_mapping(),
                 "rooms_settings": rooms.to_mapping(),
             }, label="Параметры планирования")
+            if values.cost_source == "selection":
+                updated = self.presenter.load_selection(values)
+                if updated != values:
+                    self._apply_input(updated)
+                    self.calculate(save=False)
+                    self._refresh_spatial_note()
+                    return
         self._sync_extra_tabs(values)
+        if save:
+            self._refresh_spatial_note()
         self.status_label.setText("Рассчитано" if values.one_time or values.opex_annual or values.electricity_annual else "Нет данных")
 
     def _sync_extra_tabs(self, values: PlanningInput) -> None:
@@ -851,7 +903,8 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         result = self.presenter.tco(values)
         self.last_tco = result
         self.tco_model.replace_rows(self.presenter.tco_rows(result))
-        self.tco_note.setText(self.presenter.tco_summary(result))
+        source = "Текущий выбор + подтверждённые расходы помещений" if values.cost_source == "selection" else "Ручной финансовый сценарий"
+        self.tco_note.setText(source + ". " + self.presenter.tco_summary(result))
         xs = list(range(len(result.years) + 1))
         self.tco_chart.show_lines(
             xs,

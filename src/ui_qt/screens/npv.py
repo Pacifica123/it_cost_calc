@@ -533,6 +533,8 @@ class NpvScreen(QWidget):  # type: ignore[misc,valid-type]
             self._sync_summary()
             self._sync_chart()
             self._sync_risk(None)
+        if self.presenter.basis_is_stale():
+            self.status_label.setText("TCO изменён — загрузите заново")
         self._sync_detail_state()
 
     def load_from_costs(self) -> None:

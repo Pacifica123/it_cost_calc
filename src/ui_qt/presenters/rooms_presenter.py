@@ -131,6 +131,8 @@ class RoomsPresenter:
                 current = SpatialPlan.from_mapping(state[SPATIAL_SESSION_KEY]) if SPATIAL_SESSION_KEY in state else None
                 if current != expected:
                     raise RuntimeError("План изменён вне редактора. Откройте его заново.")
+            if state.get(SPATIAL_SESSION_KEY) != payload and state.get("spatial_finance_review"):
+                self.app_presenter.session_store._mark_stale_in_state(state, ("npv", "npv_basis"))
             state[SPATIAL_SESSION_KEY] = payload
 
         self.app_presenter.session_store.mutate_active_state(

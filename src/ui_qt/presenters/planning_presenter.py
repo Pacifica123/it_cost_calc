@@ -41,12 +41,16 @@ class PlanningInput:
     server_months: int = 48
     hardware_months: int = 36
     software_months: int = 12
+    cost_source: str = "manual"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any]) -> "PlanningInput":
         values: dict[str, Any] = {}
         for item in fields(cls):
             if item.name not in payload:
+                continue
+            if item.name == "cost_source":
+                values[item.name] = "selection" if payload[item.name] == "selection" else "manual"
                 continue
             try:
                 raw = float(payload[item.name])
@@ -86,7 +90,7 @@ class PlanningPresenter:
         one_time = float(totals.get("total_capital", 0.0) or 0.0) + float(totals.get("total_operational_one_time", 0.0) or 0.0)
         opex_annual = float(totals.get("total_operational_monthly", 0.0) or 0.0) * 12
         electricity_annual = float(totals.get("electricity_costs", 0.0) or 0.0) * 12
-        return PlanningInput(**{**asdict(values), "one_time": round(one_time, 2), "opex_annual": round(opex_annual, 2), "electricity_annual": round(electricity_annual, 2)})
+        return PlanningInput(**{**asdict(values), "one_time": round(one_time, 2), "opex_annual": round(opex_annual, 2), "electricity_annual": round(electricity_annual, 2), "cost_source": "selection"})
 
     def selected_components(self) -> list[dict[str, Any]]:
         components: list[dict[str, Any]] = []

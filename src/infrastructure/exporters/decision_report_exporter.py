@@ -174,7 +174,7 @@ def build_decision_report_markdown(report: Mapping[str, Any]) -> str:
     )
     if report.get("spatial_plan") is not None:
         spatial = _mapping(report.get("spatial_comparison"))
-        lines.extend(["", "## 10. Пространственная модель", "Сохранённый план. Смета помещений пока не включена в итоговый CAPEX/TCO.",
+        lines.extend(["", "## 10. Пространственная модель", "Сохранённый план. В финансы включены только отдельно подтверждённые дополнительные расходы.",
                       "Длины внутри этажей — только нанесённые линии; количественные помещения не содержат геометрии оборудования.",
                       "| Этаж | Отметка, м | Помещения | Площадь, м² | Раб. места | Размещено | Без расстановки | LAN, м | Питание, м | Межэтажные связи |",
                       "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
@@ -183,6 +183,18 @@ def build_decision_report_markdown(report: Mapping[str, Any]) -> str:
                 values = [_md(row.get(key, "")) for key in ("name", "elevation_m", "rooms", "area_m2", "workstations", "placed", "declared_rooms", "lan_m", "power_m", "cross_links")]
                 lines.append("| " + " | ".join(values) + " |")
         lines.append(f"\nМежэтажные линии отдельно: LAN {spatial.get('cross_lan_m', 0)} м, питание {spatial.get('cross_power_m', 0)} м.")
+        review = _mapping(cost_model.get("spatial_finance"))
+        if review:
+            from application.services.spatial_finance_service import status_text
+            lines.extend(["", "### Учёт расходов помещений", status_text(review),
+                          f"- Дополнительный CAPEX: {_money(review.get('capex'))}",
+                          f"- Разовый монтаж: {_money(review.get('one_time'))}",
+                          f"- Дополнительная энергия/мес: {_money(review.get('energy_monthly'))}",
+                          "| Раздел | Позиция | Ед. | Потребность | Доп. количество | Доп. сумма |",
+                          "|---|---|---|---:|---:|---:|"])
+            for row in _sequence(review.get("lines")):
+                lines.append("| " + " | ".join(_md(row.get(key, "")) for key in ("group", "name", "unit", "quantity", "included_quantity", "included_total")) + " |")
+            lines.extend("- " + _md(w) for w in _sequence(review.get("warnings")))
     return "\n".join(lines)
 
 

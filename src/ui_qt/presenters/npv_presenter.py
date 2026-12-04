@@ -39,6 +39,8 @@ class NpvPresenter:
         self.app_presenter = app_presenter or QtAppPresenter()
         saved_basis = self.app_presenter.get_npv_basis()
         saved_report = self.app_presenter.get_npv_report()
+        raw_basis = self.app_presenter.session_store.session_state().get("npv_basis", {})
+        self._stale_basis = bool(not saved_basis and isinstance(raw_basis, Mapping) and (raw_basis.get("cost_signature") or raw_basis.get("financial_source")))
         self._financial_basis: dict[str, Any] | None = deepcopy(saved_basis) if saved_basis else None
         self._last_report: dict[str, Any] | None = deepcopy(saved_report) if saved_report else None
 
@@ -83,6 +85,8 @@ class NpvPresenter:
             discount_rate=discount_rate,
         )
         self._financial_basis = deepcopy(basis)
+        self._stale_basis = False
+        self._last_report = None
         return NpvInput(
             investment=float(basis.get("investment", 0.0) or 0.0),
             discount_rate=discount_rate,
@@ -92,6 +96,8 @@ class NpvPresenter:
         )
 
     def calculate(self, values: NpvInput | Mapping[str, Any]) -> dict[str, Any]:
+        if self._stale_basis or not self.app_presenter._financial_basis_current(self._financial_basis):
+            raise ValueError("Финансовая основа изменилась: загрузите текущий TCO или явно измените ручные расходы.")
         npv_input = self._ensure_input(values)
         financial_basis = deepcopy(self._financial_basis) if self._financial_basis else None
         if financial_basis is not None:
@@ -117,6 +123,10 @@ class NpvPresenter:
 
     def clear_basis(self) -> None:
         self._financial_basis = None
+        self._stale_basis = False
+
+    def basis_is_stale(self) -> bool:
+        return self._stale_basis or not self.app_presenter._financial_basis_current(self._financial_basis)
 
     def summary(self, report: Mapping[str, Any] | None = None) -> NpvSummary:
         payload = dict(report or self._last_report or {})
@@ -185,6 +195,11 @@ class NpvPresenter:
             {"name": "OPEX/мес", "value": float(sources.get("monthly_opex", 0.0) or 0.0)},
             {"name": "Энергия", "value": float(sources.get("electricity_monthly_cost", 0.0) or 0.0)},
         ]
+        spatial = basis.get("financial_source", {}).get("spatial_finance", {}) if isinstance(basis.get("financial_source"), Mapping) else {}
+        if spatial:
+            rows.extend([{"name": "В т.ч. CAPEX помещений", "value": float(spatial.get("capex") or 0)},
+                         {"name": "В т.ч. монтаж помещений", "value": float(spatial.get("one_time") or 0)},
+                         {"name": "В т.ч. энергия помещений/мес", "value": float(spatial.get("energy_monthly") or 0)}])
         break_even = basis.get("break_even_annual_effect") if isinstance(basis, Mapping) else None
         if break_even is not None:
             rows.append(
