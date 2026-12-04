@@ -18,6 +18,7 @@ from ui_qt.presenters.session_extras import load_extra, save_extra
 
 SESSION_KEY = "rooms_settings"
 SPATIAL_SESSION_KEY = "spatial_plan"
+_UNCHECKED = object()
 
 ROOM_COLUMNS: tuple[tuple[str, str], ...] = (
     ("name", "Помещение"),
@@ -116,7 +117,8 @@ class RoomsPresenter:
 
     def save_spatial_plan(
         self, plan: SpatialPlan, *, session_id: str | None = None,
-        checkpoint: bool = False,
+        checkpoint: bool = False, expected: SpatialPlan | None | object = _UNCHECKED,
+        history_label: str = "Пространственный план",
     ) -> None:
         """One validated plan = one history operation; no recalculation of GA/AHP/Hybrid."""
         if not isinstance(plan, SpatialPlan):
@@ -124,10 +126,14 @@ class RoomsPresenter:
         payload = plan.to_mapping()
 
         def persist(state: dict[str, Any]) -> None:
+            if expected is not _UNCHECKED:
+                current = SpatialPlan.from_mapping(state[SPATIAL_SESSION_KEY]) if SPATIAL_SESSION_KEY in state else None
+                if current != expected:
+                    raise RuntimeError("План изменён вне редактора. Откройте его заново.")
             state[SPATIAL_SESSION_KEY] = payload
 
         self.app_presenter.session_store.mutate_active_state(
-            persist, session_id=session_id, history_label="Пространственный план",
+            persist, session_id=session_id, history_label=history_label,
             checkpoint_label="Перед заменой пространственного плана" if checkpoint else None,
         )
 

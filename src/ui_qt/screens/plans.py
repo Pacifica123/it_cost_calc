@@ -486,6 +486,17 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
 
     def _build_rooms_tab(self) -> QWidget:  # type: ignore[valid-type]
         page, layout = self._tab_page()
+        spatial_row = QHBoxLayout()
+        spatial_button = QPushButton("План помещений 2D…", page)
+        spatial_button.setProperty("role", "primary")
+        spatial_button.setToolTip("Этажи, помещения, оборудование, проёмы и соединения. Геометрия хранится в сессии отдельно от приблизительной сметы.")
+        spatial_button.clicked.connect(self.open_spatial_plan)
+        spatial_row.addWidget(spatial_button)
+        self.spatial_note = QLabel("", page)
+        self.spatial_note.setWordWrap(True)
+        self.spatial_note.setObjectName("mutedText")
+        spatial_row.addWidget(self.spatial_note, 1)
+        layout.addLayout(spatial_row)
         layout.addWidget(CompactLabel("Помещения (ячейки редактируются; «Окна» и «Серверная» — да/нет)", page))
         self.rooms_table = QTableWidget(0, len(ROOM_COLUMNS), page)
         self.rooms_table.setHorizontalHeaderLabels([title for _key, title in ROOM_COLUMNS])
@@ -530,6 +541,30 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         layout.addWidget(self.room_lines_table)
         layout.addStretch(1)
         return page
+
+    def _refresh_spatial_note(self) -> None:
+        try:
+            plan = self.rooms_presenter.saved_spatial_plan()
+            text = (f"План: {len(plan.floors)} эт., {len(plan.rooms)} пом. Смета ниже — по количествам."
+                    if plan is not None else "План не создан. Ниже — количественная смета.")
+        except (ValueError, RuntimeError) as exc:
+            text = "Не удалось прочитать сохранённый план"
+            self.spatial_note.setToolTip(str(exc))
+        else:
+            self.spatial_note.setToolTip("Геометрическая смета будет подключена на следующем этапе.")
+        self.spatial_note.setText(text)
+
+    def open_spatial_plan(self) -> None:
+        # Do not let the pending aggregate-table timer write during spatial editing.
+        from PySide6.QtWidgets import QMessageBox
+        from ui_qt.dialogs.spatial_plan_dialog import SpatialPlanDialog
+        try:
+            self.flush_pending_edit()
+            SpatialPlanDialog(self.rooms_presenter, self).exec()
+        except Exception as exc:
+            QMessageBox.warning(self, "План помещений", str(exc))
+        # Undo in the editor is global to the session, so reload every planning tab.
+        self.refresh_data()
 
     def _fill_rooms_table(self, rooms) -> None:
         self._filling_rooms = True
@@ -764,6 +799,7 @@ class PlansScreen(QWidget):  # type: ignore[misc,valid-type]
         self.license_remind_input.setText(str(license_settings.remind_days))
         self._apply_implementation_settings(self.implementation_presenter.saved_settings())
         self._apply_rooms_settings(self.rooms_presenter.saved_settings())
+        self._refresh_spatial_note()
         self.calculate(save=False)
 
     def load_from_selection(self) -> None:
